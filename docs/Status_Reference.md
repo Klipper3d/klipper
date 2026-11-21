@@ -447,6 +447,19 @@ is defined):
 - `last_z_result`: This value is deprecated; it will be removed in the
   near future.
 
+## probe_accuracy
+
+The following information is available in the `probe_accuracy` object
+(this object is available if a probe is defined). It contains the
+results of the last successful `PROBE_ACCURACY` command. Note, if this
+is used in a macro, due to the order of template expansion, the
+`PROBE_ACCURACY` command must be run prior to the macro containing
+this reference.
+- `samples`: A list with the result of each probe sample (empty if the
+  command has not been run). Each result is encoded as a
+  [coordinate](#accessing-coordinates) using the same convention as
+  `probe.last_probe_position`.
+
 ## pwm_cycle_time
 
 The following information is available in
