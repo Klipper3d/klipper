@@ -1272,7 +1272,9 @@ This starts a tool
 that calibrates the sensor resonance frequencies to corresponding Z
 heights. The tool will take a couple of minutes to complete. After
 completion, use the SAVE_CONFIG command to store the results in the
-printer.cfg file.
+printer.cfg file. If `MANUAL_METHOD=tap` is specified then a "tap"
+probe is used to determine the nozzle position instead of a manual
+"paper test".
 
 #### PROBE_EDDY_CURRENT_TAP_CALIBRATE
 `PROBE_EDDY_CURRENT_TAP_CALIBRATE [TAP=guess|refine|verify]`: This
