@@ -15,6 +15,7 @@ if KLIPPY_ROOT not in sys.path:
 
 import configfile  # noqa: E402
 import chelper      # noqa: E402
+from stepper import MCU_stepper  # noqa: E402
 from kinematics.winch import WinchFlexHelper, WinchKinematics  # noqa: E402
 
 
@@ -434,21 +435,6 @@ class WinchFlexHelperTests(unittest.TestCase):
             motor_pos, rotation_distance, steps_per_rotation, buildup, 2)
         self.assertAlmostEqual(actual, expected, places=12)
 
-    def test_flex_transition_requests_the_new_motor_position(self):
-        kin = WinchKinematics.__new__(WinchKinematics)
-        stepper = Mock()
-        stepper.get_name.return_value = 'stepper_a'
-        stepper.calc_position_from_coord.return_value = 22.75
-        kin.steppers = [stepper]
-        kin.stepper_enable, kin.force_move = Mock(), Mock()
-        kin.pretension_speed, kin.pretension_accel = 3., 1.
-        kin.pretension_min_delta = 0.0005
-        pose = [100., 40., 10.]
-        self.assertEqual(kin._apply_flex_transition(pose, [23.]),
-                         [('stepper_a', -.25)])
-        stepper.calc_position_from_coord.assert_called_once_with(pose)
-        kin.force_move.manual_move.assert_called_once_with(stepper, -.25, 3., 1.)
-
     def test_small_buildup_preserves_submillimetre_motor_motion(self):
         helper = self.build_helper(((0., 0., 0.),), mover_weight=0.,
                                    target=0., spring=0., buildup_factor=1e-10)
@@ -457,28 +443,55 @@ class WinchFlexHelperTests(unittest.TestCase):
             self.assertAlmostEqual(helper.motor_to_line_pos(0, motor), motor,
                                    delta=1e-14)
 
-    def test_immediate_flex_transition_uses_origin_relative_lengths(self):
-        helper = self.build_helper(
-            FOUR_ANCHORS_DEFAULT,
-            mover_weight=0.006,
-            spring=20000.0,
-            buildup_factor=0.6366197723675814,
-            guy_wires=[528.3, 528.3, 528.3, 528.3],
-            mechanical_advantage=[1, 1, 1, 1],
-        )
-        for idx in range(4):
-            helper.set_spool_params(idx, 246.20, 3200.0)
-        current_pos = (0.0, 0.0, 0.0)
-        distances, flex = helper.calc_arrays(current_pos)
-        prev_lengths = [helper.motor_to_line_pos(idx, 0.0) for idx in range(4)]
-        deltas = []
-        for idx in range(4):
-            target_length = (distances[idx]
-                             - helper.origin_distances[idx]
-                             + flex[idx])
-            deltas.append(target_length - prev_lengths[idx])
-        for delta in deltas:
-            self.assertLess(abs(delta), 1.0)
+    def test_m666_round_trip_on_a_changing_radius_drum(self):
+        radius, rotation_steps, buildup = 40., 3200, .6
+        step_mm = 2 * math.pi * radius / rotation_steps
+        pose = (400., -300., 200.)
+        force, ea = 40., 20000.
+        kin = WinchKinematics.__new__(WinchKinematics)
+        kin.flex_helper = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spring=ea, buildup_factor=buildup,
+            guy_wires=[200.] * 4, min_force=[force] * 4, max_force=[force] * 4)
+        kin.toolhead, kin.stepper_enable, kin.force_move = Mock(), Mock(), Mock()
+        kin.toolhead.get_position.return_value = pose
+        kin.pretension_speed, kin.pretension_accel = 3., 1.
+        kin.pretension_min_delta = .0005
+        kin.steppers = []
+        for i in range(4):
+            kin.flex_helper.set_spool_params(i, 2 * math.pi * radius, rotation_steps)
+            st = MCU_stepper.__new__(MCU_stepper)
+            st._name = 'stepper_' + chr(ord('a') + i)
+            st._step_dist, st._mcu_position_offset = step_mm, 0.
+            st._stepper_kinematics = ffi.gc(lib.winch_stepper_alloc(kin.flex_helper.ptr, i), lib.free)
+            kin.steppers.append(st)
+        kin.set_position(pose, '')
+        initial = [s.get_commanded_position() for s in kin.steppers]
+        physical = initial.copy()
+
+        def motor_mm(payout):
+            return 2 * radius * payout / (radius + math.sqrt(radius**2 - buildup * payout))
+
+        for mode in (1, 0):
+            before = [s.get_commanded_position() for s in kin.steppers]
+            gcmd = Mock()
+            gcmd.get_int.side_effect = lambda key, *args, **kwargs: mode if key == 'F' else None
+            kin.force_move.manual_move.reset_mock()
+            kin.cmd_M666(gcmd)
+            calls = kin.force_move.manual_move.call_args_list
+            self.assertEqual(len(calls), 4)
+            for i, (st, anchor, call) in enumerate(zip(kin.steppers, FOUR_ANCHORS_DEFAULT, calls)):
+                routed = math.dist(pose, anchor)
+                payout = routed - math.dist((0., 0., 0.), anchor)
+                extension = force * (routed + 200.) / ea
+                target = motor_mm(payout - mode * extension)
+                driver, delta, speed, accel = call.args
+                self.assertIs(driver, st)
+                self.assertAlmostEqual(delta, target - before[i], places=8)
+                self.assertAlmostEqual(st.get_commanded_position(), target, places=8)
+                physical[i] += round(delta / step_mm) * step_mm
+                self.assertAlmostEqual(physical[i], target, delta=step_mm / 2)
+        for actual, start in zip(physical, initial):
+            self.assertAlmostEqual(actual, start, delta=step_mm)
 
     def test_four_anchor_near_singularity(self):
         helper = self.build_helper(FOUR_ANCHORS_PROBLEM)
