@@ -7,6 +7,7 @@
 
 #include "forward_workspace.h"
 #include "swivel_pulley.h"
+#include "line_transforms.h"
 #include <math.h>   // sqrt, fabs, fmax, fmin
 #include <stddef.h> // offsetof
 #include <stdlib.h> // malloc
@@ -556,7 +557,7 @@ compute_static_forces(struct winch_flex *wf, const struct coord *pos,
 }
 
 static void
-compute_flex(struct winch_flex *wf, double x, double y, double z,
+routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y, double z,
              double *distances, double *flex)
 {
     int num = wf->num_anchors;
@@ -590,8 +591,8 @@ compute_flex(struct winch_flex *wf, double x, double y, double z,
         if (ma <= 0.)
             ma = 1.;
         // Convert per-line stretch to effector distance; steps/mm includes MA.
-        flex[i] = -forces[i] / (spring_k * ma * ma * wf->lines_per_axis[i])
-            + wf->home_flex[i];
+        flex[i] = wf->home_flex[i] - hp_span_extension(
+            forces[i], spring_k, ma, wf->lines_per_axis[i]);
         // The drum stores rope at the strain and flattened radius it was
         // wound with, so a motor-side millimetre carries less rest length.
         // Assume the rope was wound at the current tension.
@@ -601,13 +602,13 @@ compute_flex(struct winch_flex *wf, double x, double y, double z,
         double sink = wf->spool_radius_sq[i] > 0.
             ? fmin(wf->spool_flattening * tension / wf->spool_radius_sq[i], .5)
             : 0.;
-        flex[i] += (distances[i] - wf->distances_origin[i] + flex[i])
-            * (strain + sink) / (1. - sink);
+        double rest_payout = hp_relative_payout(distances[i], wf->distances_origin[i], flex[i]);
+        flex[i] += hp_storage_correction(rest_payout, strain, sink);
     }
 }
 
 static inline double
-linepos_to_motorpos(struct winch_flex *wf, int idx, double line_pos)
+relative_payout_to_motor_position(struct winch_flex *wf, int idx, double line_pos)
 {
     if (!wf || idx < 0 || idx >= wf->num_anchors)
         return line_pos;
@@ -619,13 +620,14 @@ linepos_to_motorpos(struct winch_flex *wf, int idx, double line_pos)
         return line_pos;
     double radicand = wf->spool_radius_sq[idx] + line_pos * k2;
     if (radicand < 0.)
-        radicand = 0.;
-    double motor_steps = wf->k0[idx] * (sqrt(radicand) - wf->spool_radius[idx]);
+        return -wf->k0[idx] * wf->spool_radius[idx] * inv_spmm;
+    double motor_steps = line_pos * (wf->k0[idx] * k2)
+        / (sqrt(radicand) + wf->spool_radius[idx]);
     return motor_steps * inv_spmm;
 }
 
 static inline double
-motorpos_to_linepos(struct winch_flex *wf, int idx, double motor_pos)
+motor_position_to_relative_payout(struct winch_flex *wf, int idx, double motor_pos)
 {
     if (!wf || idx < 0 || idx >= wf->num_anchors)
         return motor_pos;
@@ -637,9 +639,8 @@ motorpos_to_linepos(struct winch_flex *wf, int idx, double motor_pos)
     if (spmm <= 0. || fabs(k0) <= 1e-16 || fabs(k2) <= 1e-16)
         return motor_pos;
     double motor_steps = motor_pos * spmm;
-    double term = motor_steps / k0 + wf->spool_radius[idx];
-    double delta_len = (term * term - wf->spool_radius_sq[idx]) / k2;
-    return delta_len;
+    double delta_radius = motor_steps / k0;
+    return delta_radius * (2. * wf->spool_radius[idx] + delta_radius) / k2;
 }
 
 // ---- Forward transform (motor positions -> Cartesian) ----
@@ -664,7 +665,7 @@ residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
 
     if (wf && wf->enabled) {
         double distances[WINCH_MAX_ANCHORS];
-        compute_flex(wf, pos->x, pos->y, pos->z, distances, base_flex);
+        routed_lengths_and_payout_corrections(wf, pos->x, pos->y, pos->z, distances, base_flex);
         for (int axis = 0; axis < 3; ++axis) {
             struct coord shifted = *pos;
             if (axis == 0)
@@ -673,7 +674,7 @@ residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
                 shifted.y += impact_step;
             else
                 shifted.z += impact_step;
-            compute_flex(wf, shifted.x, shifted.y, shifted.z,
+            routed_lengths_and_payout_corrections(wf, shifted.x, shifted.y, shifted.z,
                          distances, impact_plus[axis]);
             if (axis == 0)
                 shifted.x = pos->x - impact_step;
@@ -681,7 +682,7 @@ residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
                 shifted.y = pos->y - impact_step;
             else
                 shifted.z = pos->z - impact_step;
-            compute_flex(wf, shifted.x, shifted.y, shifted.z,
+            routed_lengths_and_payout_corrections(wf, shifted.x, shifted.y, shifted.z,
                          distances, impact_minus[axis]);
         }
     }
@@ -701,9 +702,7 @@ residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
         double inv_len3 = inv_len * inv_len * inv_len;
 
         double flex = base_flex[i];
-        // Pinholes keep the clamped distance, as before swivel pulleys
-        double found_line_pos = (wf->pulley_radius[i] > 0. ? length : dist)
-            - wf->distances_origin[i] + flex;
+        double found_line_pos = hp_relative_payout(length, wf->distances_origin[i], flex);
         double res = found_line_pos - line_pos[i];
         if (residuals)
             residuals[i] = res;
@@ -928,7 +927,7 @@ winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
         max_iters = 0;
     double line_pos[WINCH_MAX_ANCHORS];
     for (int i = 0; i < N; ++i)
-        line_pos[i] = motorpos_to_linepos(wf, i, motor_pos[i]);
+        line_pos[i] = motor_position_to_relative_payout(wf, i, motor_pos[i]);
 
     struct coord pos;
     pos.x = initial_guess ? initial_guess[0] : 0.;
@@ -956,17 +955,18 @@ calc_position_common(struct winch_stepper *ws, struct move *m, double move_time)
 {
     struct coord pos = move_get_coord(m, move_time), exit;
     struct winch_flex *wf = ws->wf;
-    double line_pos = line_length(wf, ws->index, &pos, &exit)
-        - wf->distances_origin[ws->index];
-    if (wf && ws->index < wf->num_anchors && wf->enabled) {
-        double distances[WINCH_MAX_ANCHORS];
-        double flex[WINCH_MAX_ANCHORS];
-        compute_flex(wf, pos.x, pos.y, pos.z, distances, flex);
-        line_pos += flex[ws->index];
+    int i = ws->index;
+    double routed_length, correction = 0.;
+    if (wf->enabled) {
+        double distances[WINCH_MAX_ANCHORS], flex[WINCH_MAX_ANCHORS];
+        routed_lengths_and_payout_corrections(wf, pos.x, pos.y, pos.z, distances, flex);
+        routed_length = distances[i];
+        correction = flex[i];
+    } else {
+        routed_length = line_length(wf, i, &pos, &exit);
     }
-    if (!wf || ws->index >= wf->num_anchors)
-        return line_pos;
-    return linepos_to_motorpos(wf, ws->index, line_pos);
+    double payout = hp_relative_payout(routed_length, wf->distances_origin[i], correction);
+    return relative_payout_to_motor_position(wf, i, payout);
 }
 
 static double
@@ -1007,7 +1007,7 @@ recalc_origin(struct winch_flex *wf)
         double spring_length = wf->distances_origin[i] * ma + wf->guy_wires[i];
         double spring_k = wf->spring_constant / (spring_length > EPSILON ? spring_length : EPSILON);
         wf->home_flex[i] = spring_k > 0.
-            ? wf->home_tension[i] / (spring_k * ma * ma * wf->lines_per_axis[i]) : 0.;
+            ? hp_span_extension(wf->home_tension[i], spring_k, ma, wf->lines_per_axis[i]) : 0.;
     }
 }
 
@@ -1160,7 +1160,7 @@ winch_flex_calc_arrays(struct winch_flex *wf, double x, double y, double z,
 {
     if (!wf || wf->num_anchors <= 0)
         return;
-    compute_flex(wf, x, y, z, distances_out, flex_out);
+    routed_lengths_and_payout_corrections(wf, x, y, z, distances_out, flex_out);
 }
 
 int __visible
@@ -1196,12 +1196,14 @@ winch_flex_motor_to_line_pos(struct winch_flex *wf, int index,
 {
     if (!wf || index < 0 || index >= wf->num_anchors)
         return motor_pos;
-    return motorpos_to_linepos(wf, index, motor_pos);
+    return motor_position_to_relative_payout(wf, index, motor_pos);
 }
 
 struct stepper_kinematics * __visible
 winch_stepper_alloc(struct winch_flex *wf, int index)
 {
+    if (!wf || index < 0 || index >= wf->num_anchors)
+        return NULL;
     struct winch_stepper *ws = malloc(sizeof(*ws));
     if (!ws)
         return NULL;

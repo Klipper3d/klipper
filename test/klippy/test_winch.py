@@ -2,6 +2,7 @@ import os
 import sys
 import math
 import unittest
+from unittest.mock import Mock
 import configparser
 
 HERE = os.path.abspath(__file__)
@@ -432,6 +433,29 @@ class WinchFlexHelperTests(unittest.TestCase):
         expected = self.expected_motor_to_line_pos(
             motor_pos, rotation_distance, steps_per_rotation, buildup, 2)
         self.assertAlmostEqual(actual, expected, places=12)
+
+    def test_flex_transition_requests_the_new_motor_position(self):
+        kin = WinchKinematics.__new__(WinchKinematics)
+        stepper = Mock()
+        stepper.get_name.return_value = 'stepper_a'
+        stepper.calc_position_from_coord.return_value = 22.75
+        kin.steppers = [stepper]
+        kin.stepper_enable, kin.force_move = Mock(), Mock()
+        kin.pretension_speed, kin.pretension_accel = 3., 1.
+        kin.pretension_min_delta = 0.0005
+        pose = [100., 40., 10.]
+        self.assertEqual(kin._apply_flex_transition(pose, [23.]),
+                         [('stepper_a', -.25)])
+        stepper.calc_position_from_coord.assert_called_once_with(pose)
+        kin.force_move.manual_move.assert_called_once_with(stepper, -.25, 3., 1.)
+
+    def test_small_buildup_preserves_submillimetre_motor_motion(self):
+        helper = self.build_helper(((0., 0., 0.),), mover_weight=0.,
+                                   target=0., spring=0., buildup_factor=1e-10)
+        helper.set_spool_params(0, 250., 3200.)
+        for motor in (-0.001, 0.001):
+            self.assertAlmostEqual(helper.motor_to_line_pos(0, motor), motor,
+                                   delta=1e-14)
 
     def test_immediate_flex_transition_uses_origin_relative_lengths(self):
         helper = self.build_helper(

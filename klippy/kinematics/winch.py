@@ -305,21 +305,14 @@ class WinchKinematics:
             'axis_maximum': self.axes_max,
         }
 
-    def _apply_flex_transition(self, current_pos, prev_lengths):
-        distances, flex = self.flex_helper.calc_arrays(current_pos[:3])
-        anchor_count = min(len(distances), len(self.steppers))
-        if not anchor_count:
-            return []
+    def _apply_flex_transition(self, current_pos, previous_motor_positions):
         moves = []
-        for idx in range(anchor_count):
-            prev_length = prev_lengths[idx]
-            target_length = (distances[idx]
-                             - self.flex_helper.origin_distances[idx]
-                             + flex[idx])
-            delta = target_length - prev_length
+        for stepper, previous in zip(self.steppers, previous_motor_positions):
+            target = stepper.calc_position_from_coord(current_pos)
+            delta = target - previous
             if abs(delta) <= self.pretension_min_delta:
                 continue
-            moves.append((self.steppers[idx], delta))
+            moves.append((stepper, delta))
         if not moves:
             return []
         stepper_names = [s.get_name() for s, _ in moves]
@@ -353,10 +346,7 @@ class WinchKinematics:
             return
         self.toolhead.wait_moves()
         current_pos = list(self.toolhead.get_position())
-        prev_lengths = [
-            self.flex_helper.motor_to_line_pos(idx, s.get_commanded_position())
-            for idx, s in enumerate(self.steppers)
-        ]
+        previous_motor_positions = [s.get_commanded_position() for s in self.steppers]
         actual = (self.flex_helper.config_valid()
                   and self.flex_helper.set_active(requested))
         if requested and not actual:
@@ -366,7 +356,7 @@ class WinchKinematics:
         extra_msg = ""
         if actual != current_state:
             try:
-                adjustments = self._apply_flex_transition(current_pos, prev_lengths)
+                adjustments = self._apply_flex_transition(current_pos, previous_motor_positions)
             except Exception as exc:
                 self.flex_helper.set_active(current_state)
                 self.set_position(current_pos, "")
