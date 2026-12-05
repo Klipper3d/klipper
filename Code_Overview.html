@@ -1727,7 +1727,7 @@ C code.</li>
   is used to improve future guesses so that the process rapidly
   converges to the desired time. The kinematic stepper position
   formulas are located in the klippy/chelper/ directory (eg,
-  kin_cart.c, kin_corexy.c, kin_delta.c, kin_extruder.c).</li>
+  kin_cartesian.c, kin_delta.c, kin_extruder.c).</li>
 </ul>
 <ul>
 <li>After the iterative solver calculates the step times they are added
@@ -1891,12 +1891,12 @@ should only need to update the host software.</p>
    in cartesian coordinates to the movement on each stepper. One
    should be able to copy one of these files as a starting point.</li>
 <li>Implement the C stepper kinematic position functions for each
-   stepper if they are not already available (see kin_cart.c,
-   kin_corexy.c, and kin_delta.c in klippy/chelper/). The function
-   should call <code>move_get_coord()</code> to convert a given move time (in
-   seconds) to a cartesian coordinate (in millimeters), and then
-   calculate the desired stepper position (in millimeters) from that
-   cartesian coordinate.</li>
+   stepper if they are not already available (see kin_cartesian.c and
+   kin_delta.c in klippy/chelper/). The function should call
+   <code>move_get_coord()</code> to convert a given move time (in seconds) to a
+   cartesian coordinate (in millimeters), and then calculate the
+   desired stepper position (in millimeters) from that cartesian
+   coordinate.</li>
 <li>Implement the <code>calc_position()</code> method in the new kinematics class.
    This method calculates the position of the toolhead in cartesian
    coordinates from the position of each stepper. It does not need to
