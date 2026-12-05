@@ -19,6 +19,13 @@ in the printer.cfg file. It is recommended to set `descend_z` to
 `y_offset`. If these values are not known, one should estimate the
 values during initial calibration.
 
+If the probe has a temperature sensor on the coil, consider also
+configuring a linked `[temperature_probe]` at this point (see
+[thermal drift calibration](#thermal-drift-calibration)). The Z height
+calibration below records the coil temperature only if the
+`[temperature_probe]` is already configured, and thermal drift
+calibration depends on it.
+
 Then restart the printer and proceed to the following calibration
 steps.
 
