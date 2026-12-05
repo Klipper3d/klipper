@@ -541,7 +541,7 @@ coil.
 
 ## Errors description
 
-### Possible homing errors and actionables:
+### Possible homing errors
 
 - Sensor error
   - Check logs for detailed error
@@ -551,7 +551,8 @@ coil.
 - Invalid read data
   - Same as I2C
 
-Possible sensor errors and actionables:
+### Possible sensor errors
+
 - Frequency over valid hard range
   - Check frequency configuration
   - Hardware fault
@@ -574,7 +575,7 @@ temperature or increase `reg_drive_current` by 1-2 from the calibrated value.
 
 Generally, it is like an engine check light. It may indicate an issue.
 
-### Possible TAP errors and actionables:
+### Possible tap errors
 
 - insufficient lift (A vs B) - too small Z window received by the code
   - LIFT_SPEED/printer.max_z_velocity too low - must be at least 2.5
