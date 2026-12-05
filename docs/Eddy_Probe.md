@@ -466,6 +466,8 @@ section. If they do not, or if the stock calibration does not perform well on
 your system, the `temperature_probe` module offers a manual calibration
 procedure via the `TEMPERATURE_PROBE_CALIBRATE` gcode command.
 
+### Thermal drift calibration procedure
+
 Prior to performing calibration the user should have an idea of what the
 maximum attainable temperature probe coil temperature is.  This temperature
 should be used to set the `TARGET` parameter of the
@@ -522,6 +524,8 @@ to perform thermal drift calibration:
 
 As one may conclude, the calibration process outlined above is more challenging
 and time consuming than most other procedures.  It may require practice and several attempts to achieve an optimal calibration.
+
+### Automating thermal drift calibration with tap
 
 If "tap" probing has been configured (see
 [tap calibration](#tap-calibration)), the manual probes may be
