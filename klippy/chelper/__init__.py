@@ -26,7 +26,7 @@ SOURCE_FILES = [
 DEST_LIB = "c_helper.so"
 OTHER_FILES = [
     'list.h', 'serialqueue.h', 'stepcompress.h', 'steppersync.h',
-    'itersolve.h', 'pyhelper.h', 'trapq.h', 'pollreactor.h', 'msgblock.h', 'forward_workspace.h', 'swivel_pulley.h', 'line_transforms.h'
+    'itersolve.h', 'pyhelper.h', 'trapq.h', 'pollreactor.h', 'msgblock.h', 'forward_workspace.h', 'swivel_pulley.h', 'line_transforms.h', 'sheave_route.h'
 ]
 
 defs_stepcompress = """
@@ -151,6 +151,10 @@ defs_kin_rotary_delta = """
 """
 
 defs_kin_winch = """
+    struct hp_sheave_contact { double requested_drop, grip_ratio; int carrying_after; };
+    struct hp_sheave_route { int carrying_before; size_t count; const struct hp_sheave_contact *contacts; };
+    int winch_flex_calc_sheave_arrays(struct winch_flex *wf, double x, double y, double z,
+        const struct hp_sheave_route *routes, size_t count, double *distances, double *flex);
     struct winch_flex *winch_flex_alloc(void);
     void winch_flex_free(struct winch_flex *wf);
     void winch_flex_configure(struct winch_flex *wf, int num_anchors,

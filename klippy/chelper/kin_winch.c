@@ -8,6 +8,7 @@
 #include "forward_workspace.h"
 #include "swivel_pulley.h"
 #include "line_transforms.h"
+#include "sheave_route.h"
 #include <math.h>   // sqrt, fabs, fmax, fmin
 #include <stddef.h> // offsetof
 #include <stdlib.h> // malloc
@@ -557,8 +558,8 @@ compute_static_forces(struct winch_flex *wf, const struct coord *pos,
 }
 
 static void
-routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y, double z,
-             double *distances, double *flex)
+evaluate_payout(struct winch_flex *wf, double x, double y, double z,
+             double *distances, double *flex, const hp_sheave_route *routes)
 {
     int num = wf->num_anchors;
     struct coord pos;
@@ -597,6 +598,13 @@ routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y,
         // wound with, so a motor-side millimetre carries less rest length.
         // Assume the rope was wound at the current tension.
         double tension = forces[i] / (ma * wf->lines_per_axis[i]);
+        if (routes && routes[i].count) {
+            hp_sheave_route r = routes[i];
+            double proximal = hp_proximal_tension(forces[i] / wf->lines_per_axis[i],
+                r.carrying_before, r.contacts, r.count);
+            flex[i] -= (proximal - tension) * wf->guy_wires[i] / (wf->spring_constant * ma);
+            tension = proximal;
+        }
         double strain = wf->strained_spool_storage && wf->spring_constant > 0.
             ? tension / wf->spring_constant : 0.;
         double sink = wf->spool_radius_sq[i] > 0.
@@ -605,6 +613,27 @@ routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y,
         double rest_payout = hp_relative_payout(distances[i], wf->distances_origin[i], flex[i]);
         flex[i] += hp_storage_correction(rest_payout, strain, sink);
     }
+}
+
+static void
+routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y, double z,
+                                      double *distances, double *flex)
+{
+    evaluate_payout(wf, x, y, z, distances, flex, NULL);
+}
+
+int __visible
+winch_flex_calc_sheave_arrays(struct winch_flex *wf, double x, double y, double z,
+                              const hp_sheave_route *routes, size_t count,
+                              double *distances, double *flex)
+{
+    if (!wf || !routes || count != (size_t)wf->num_anchors || !wf->enabled
+        || !(wf->spring_constant > 0.)) return 0;
+    for (size_t i = 0; i < count; ++i)
+        if (!(wf->lines_per_axis[i] > 0.) || !(wf->mechanical_advantage[i] > 0.)
+            || !hp_valid_sheave_route(routes[i], wf->mechanical_advantage[i])) return 0;
+    evaluate_payout(wf, x, y, z, distances, flex, routes);
+    return 1;
 }
 
 static inline double

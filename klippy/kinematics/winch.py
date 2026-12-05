@@ -162,13 +162,29 @@ class WinchFlexHelper:
     def get_algorithm_name(self):
         return self.flex_compensation_algorithm_name
 
-    def calc_arrays(self, pos):
+    def calc_arrays(self, pos, sheave_routes=None):
+        """Evaluate one pose. Optional routes are (carrying_before, contacts)
+        in axis order. Each contact supplies (signed drop N, grip ratio,
+        carrying_after). The snapshot applies only to this query.
+        """
         if not self.ptr or not self.num:
             return [], []
         distances = self.ffi_main.new("double[]", self.num)
         flex = self.ffi_main.new("double[]", self.num)
-        self.ffi_lib.winch_flex_calc_arrays(self.ptr, pos[0], pos[1], pos[2],
-                                            distances, flex)
+        if sheave_routes is None:
+            self.ffi_lib.winch_flex_calc_arrays(self.ptr, *pos[:3], distances, flex)
+        else:
+            if len(sheave_routes) != self.num:
+                raise ValueError("Expected one sheave route per axis")
+            # Keep each backing buffer alive for the entire C call.
+            buffers = [self.ffi_main.new("struct hp_sheave_contact[]", contacts)
+                       for _, contacts in sheave_routes]
+            routes = self.ffi_main.new("struct hp_sheave_route[]", [
+                (before, len(buffer), buffer)
+                for (before, _), buffer in zip(sheave_routes, buffers)])
+            if not self.ffi_lib.winch_flex_calc_sheave_arrays(
+                    self.ptr, *pos[:3], routes, self.num, distances, flex):
+                raise ValueError("Invalid sheave state or inactive flex model")
         return ([distances[i] for i in range(self.num)],
                 [flex[i] for i in range(self.num)])
 
