@@ -638,8 +638,11 @@ winch_flex_calc_sheave_arrays(struct winch_flex *wf, double x, double y, double 
                               const hp_sheave_route *routes, size_t count,
                               double *distances, double *flex)
 {
-    if (!valid_sheave_state(wf, routes, count)) return 0;
+    if (!distances || !flex || !isfinite(x) || !isfinite(y) || !isfinite(z)
+        || !valid_sheave_state(wf, routes, count)) return 0;
     evaluate_payout(wf, x, y, z, distances, flex, routes);
+    for (size_t i = 0; i < count; ++i)
+        if (!isfinite(distances[i]) || !isfinite(flex[i])) return 0;
     return 1;
 }
 
@@ -983,7 +986,8 @@ winch_forward_solve_at_sheave_state(struct winch_flex *wf, const double *motor_p
         *out_cost = cost;
     if (out_iters)
         *out_iters = iters;
-    if (!ok || cost > 10.)
+    if (!ok || !isfinite(cost) || cost > 10.
+        || !isfinite(pos.x) || !isfinite(pos.y) || !isfinite(pos.z))
         return 0;
     return 1;
 }

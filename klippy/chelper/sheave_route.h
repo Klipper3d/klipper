@@ -1,5 +1,6 @@
 #pragma once
 #include <stddef.h>
+#include <float.h>
 #include <math.h>
 
 // Ordered contacts on one rope, traversed from drum toward the termination.
@@ -55,28 +56,37 @@ static inline double hp_rope_pull(double proximal, int carrying_before,
     return pull;
 }
 
-// Invert the sum of monotone carrying tensions. Every strand is within the
-// sum of the contact drop magnitudes of the proximal tension, even at slip.
+// Start at the uniform-tension solution and bracket using the measured pull,
+// independent of requested drops that may greatly exceed available traction.
+// Return NaN if no representable solution meets the relative force tolerance
+// within the evaluation budget. Caller validates the route before inversion.
 static inline double hp_proximal_tension(double pull, int carrying_before,
                                          const hp_sheave_contact *contacts, size_t count)
 {
-    if (pull <= 0.) return 0.;
-    double width = 0.;
+    if (!isfinite(pull) || pull < 0.) return NAN;
+    if (pull == 0.) return 0.;
     size_t carrying = carrying_before ? 1 : 0;
-    for (size_t i = 0; i < count; ++i) {
-        double d = contacts[i].requested_drop;
-        width += d < 0. ? -d : d;
+    for (size_t i = 0; i < count; ++i)
         carrying += contacts[i].carrying_after ? 1 : 0;
+    if (!carrying) return NAN;
+
+    double lo = 0., hi = DBL_MAX;
+    double t = pull / carrying;
+    if (t == 0.) t = pull;
+    int bracketed = 0;
+    for (int i = 0; i < 64; ++i) {
+        const double actual = hp_rope_pull(t, carrying_before, contacts, count);
+        if (fabs(actual - pull) / pull <= 1e-12) return t;
+        if (actual > pull) {
+            hi = t;
+            bracketed = 1;
+        } else {
+            lo = t;
+        }
+        const double next = bracketed ? lo + (hi - lo) * .5
+                                      : (t < DBL_MAX * .5 ? 2. * t : DBL_MAX);
+        if (next == t) break;
+        t = next;
     }
-    // Caller validates the route has at least one carrying segment.
-    double mean = pull / carrying;
-    double lo = mean > width ? mean - width : 0.;
-    double hi = mean + width;
-    for (int i = 0; i < 48 && hi > lo; ++i) {
-        double mid = lo + (hi - lo) * .5;
-        if (mid == hi || mid == lo) break;
-        if (hp_rope_pull(mid, carrying_before, contacts, count) < pull) lo = mid;
-        else hi = mid;
-    }
-    return lo + (hi - lo) * .5;
+    return NAN;
 }
