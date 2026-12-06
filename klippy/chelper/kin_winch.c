@@ -8,6 +8,7 @@
 #include "forward_workspace.h"
 #include "swivel_pulley.h"
 #include "line_transforms.h"
+#include "sheave_route.h"
 #include <math.h>   // sqrt, fabs, fmax, fmin
 #include <stddef.h> // offsetof
 #include <stdlib.h> // malloc
@@ -557,8 +558,8 @@ compute_static_forces(struct winch_flex *wf, const struct coord *pos,
 }
 
 static void
-routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y, double z,
-             double *distances, double *flex)
+evaluate_payout(struct winch_flex *wf, double x, double y, double z,
+             double *distances, double *flex, const hp_sheave_route *routes)
 {
     int num = wf->num_anchors;
     struct coord pos;
@@ -597,6 +598,13 @@ routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y,
         // wound with, so a motor-side millimetre carries less rest length.
         // Assume the rope was wound at the current tension.
         double tension = forces[i] / (ma * wf->lines_per_axis[i]);
+        if (routes && routes[i].count) {
+            hp_sheave_route r = routes[i];
+            double proximal = hp_proximal_tension(forces[i] / wf->lines_per_axis[i],
+                r.carrying_before, r.contacts, r.count);
+            flex[i] -= (proximal - tension) * wf->guy_wires[i] / (wf->spring_constant * ma);
+            tension = proximal;
+        }
         double strain = wf->strained_spool_storage && wf->spring_constant > 0.
             ? tension / wf->spring_constant : 0.;
         double sink = wf->spool_radius_sq[i] > 0.
@@ -605,6 +613,37 @@ routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y,
         double rest_payout = hp_relative_payout(distances[i], wf->distances_origin[i], flex[i]);
         flex[i] += hp_storage_correction(rest_payout, strain, sink);
     }
+}
+
+static void
+routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y, double z,
+                                      double *distances, double *flex)
+{
+    evaluate_payout(wf, x, y, z, distances, flex, NULL);
+}
+
+static int
+valid_sheave_state(struct winch_flex *wf, const hp_sheave_route *routes, size_t count)
+{
+    if (!wf || !routes || count != (size_t)wf->num_anchors || !wf->enabled
+        || !(wf->spring_constant > 0.)) return 0;
+    for (size_t i = 0; i < count; ++i)
+        if (!(wf->lines_per_axis[i] > 0.) || !(wf->mechanical_advantage[i] > 0.)
+            || !hp_valid_sheave_route(routes[i], wf->mechanical_advantage[i])) return 0;
+    return 1;
+}
+
+int __visible
+winch_flex_calc_sheave_arrays(struct winch_flex *wf, double x, double y, double z,
+                              const hp_sheave_route *routes, size_t count,
+                              double *distances, double *flex)
+{
+    if (!distances || !flex || !isfinite(x) || !isfinite(y) || !isfinite(z)
+        || !valid_sheave_state(wf, routes, count)) return 0;
+    evaluate_payout(wf, x, y, z, distances, flex, routes);
+    for (size_t i = 0; i < count; ++i)
+        if (!isfinite(distances[i]) || !isfinite(flex[i])) return 0;
+    return 1;
 }
 
 static inline double
@@ -653,7 +692,7 @@ vec_norm3(const double v[3])
 static double
 residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
                           const struct coord *pos, double *residuals,
-                          double *jac, double *hess)
+                          double *jac, double *hess, const hp_sheave_route *routes)
 {
     const double impact_step = 1e-3;
     double base_flex[WINCH_MAX_ANCHORS];
@@ -665,7 +704,7 @@ residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
 
     if (wf && wf->enabled) {
         double distances[WINCH_MAX_ANCHORS];
-        routed_lengths_and_payout_corrections(wf, pos->x, pos->y, pos->z, distances, base_flex);
+        evaluate_payout(wf, pos->x, pos->y, pos->z, distances, base_flex, routes);
         for (int axis = 0; axis < 3; ++axis) {
             struct coord shifted = *pos;
             if (axis == 0)
@@ -674,16 +713,16 @@ residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
                 shifted.y += impact_step;
             else
                 shifted.z += impact_step;
-            routed_lengths_and_payout_corrections(wf, shifted.x, shifted.y, shifted.z,
-                         distances, impact_plus[axis]);
+            evaluate_payout(wf, shifted.x, shifted.y, shifted.z,
+                         distances, impact_plus[axis], routes);
             if (axis == 0)
                 shifted.x = pos->x - impact_step;
             else if (axis == 1)
                 shifted.y = pos->y - impact_step;
             else
                 shifted.z = pos->z - impact_step;
-            routed_lengths_and_payout_corrections(wf, shifted.x, shifted.y, shifted.z,
-                         distances, impact_minus[axis]);
+            evaluate_payout(wf, shifted.x, shifted.y, shifted.z,
+                         distances, impact_minus[axis], routes);
         }
     }
 
@@ -789,7 +828,7 @@ static int
 solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
                     struct coord *pos, double eta, double tol,
                     int halley_iters, int max_iters,
-                    double *cost_out, int *iters_out)
+                    double *cost_out, int *iters_out, const hp_sheave_route *routes)
 {
     int iter_count = 0;
     int converged = 0;
@@ -809,11 +848,11 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
     int candidate_count=hp_range_candidates(anchors,ranges,N,candidates,normal,&planar);
     double initial[3]={pos->x,pos->y,pos->z};
     cost=hp_forward_allowed(anchors,N,wf->anchor_mode,normal,planar,initial)
-        ? residuals_and_derivatives(wf,line_pos,N,pos,residuals,jac,NULL) : INFINITY;
+        ? residuals_and_derivatives(wf,line_pos,N,pos,residuals,jac,NULL, routes) : INFINITY;
     for (int i=0;i<candidate_count;++i) {
         if (!hp_forward_allowed(anchors,N,wf->anchor_mode,normal,planar,candidates[i])) continue;
         struct coord trial={candidates[i][0],candidates[i][1],candidates[i][2]};
-        double trial_cost=residuals_and_derivatives(wf,line_pos,N,&trial,residuals,jac,NULL);
+        double trial_cost=residuals_and_derivatives(wf,line_pos,N,&trial,residuals,jac,NULL, routes);
         if (trial_cost<cost) { cost=trial_cost;*pos=trial; }
     }
     if (!candidate_count || !isfinite(cost)) {
@@ -824,7 +863,7 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
 
     for (int iter = 0; iter < hi_limit; ++iter) {
         cost = residuals_and_derivatives(wf, line_pos, N, pos,
-                                         residuals, jac, hess);
+                                         residuals, jac, hess, routes);
         double JTJ[3][3], grad[3];
         accumulate_normals(jac, residuals, N, JTJ, grad);
         JTJ[0][0] += eta;
@@ -874,7 +913,7 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
 
     for (int iter = halley_iters; iter < max_iters && !converged; ++iter) {
         cost = residuals_and_derivatives(wf, line_pos, N, pos,
-                                         residuals, jac, NULL);
+                                         residuals, jac, NULL, routes);
         double JTJ[3][3], grad[3];
         accumulate_normals(jac, residuals, N, JTJ, grad);
         JTJ[0][0] += eta;
@@ -900,7 +939,7 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
     double residuals_final[WINCH_MAX_ANCHORS];
     double jac_tmp[WINCH_MAX_ANCHORS * 3];
     cost = residuals_and_derivatives(wf, line_pos, N, pos,
-                                     residuals_final, jac_tmp, NULL);
+                                     residuals_final, jac_tmp, NULL, routes);
     if (iters_out)
         *iters_out = iter_count;
     if (cost_out)
@@ -911,13 +950,15 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
 }
 
 int __visible
-winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
+winch_forward_solve_at_sheave_state(struct winch_flex *wf, const double *motor_pos,
                     const double *initial_guess, double eta, double tol,
                     int halley_iters, int max_iters,
-                    double *out_pos, double *out_cost, int *out_iters)
+                    double *out_pos, double *out_cost, int *out_iters,
+                    const hp_sheave_route *routes, size_t count)
 {
     if (!wf || !motor_pos || !out_pos)
         return 0;
+    if ((routes || count) && !valid_sheave_state(wf, routes, count)) return 0;
     int N = wf->num_anchors;
     if (N < 3 || N > WINCH_MAX_ANCHORS)
         return 0;
@@ -937,7 +978,7 @@ winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
     double cost = 0.;
     int iters = 0;
     int ok = solve_hybrid_halley(wf, line_pos, N, &pos, eta, tol,
-                                 halley_iters, max_iters, &cost, &iters);
+                                 halley_iters, max_iters, &cost, &iters, routes);
     out_pos[0] = pos.x;
     out_pos[1] = pos.y;
     out_pos[2] = pos.z;
@@ -945,9 +986,20 @@ winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
         *out_cost = cost;
     if (out_iters)
         *out_iters = iters;
-    if (!ok || cost > 10.)
+    if (!ok || !isfinite(cost) || cost > 10.
+        || !isfinite(pos.x) || !isfinite(pos.y) || !isfinite(pos.z))
         return 0;
     return 1;
+}
+
+int __visible
+winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
+                    const double *initial_guess, double eta, double tol,
+                    int halley_iters, int max_iters,
+                    double *out_pos, double *out_cost, int *out_iters)
+{
+    return winch_forward_solve_at_sheave_state(wf, motor_pos, initial_guess, eta, tol,
+            halley_iters, max_iters, out_pos, out_cost, out_iters, NULL, 0);
 }
 
 static double

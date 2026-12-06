@@ -162,13 +162,33 @@ class WinchFlexHelper:
     def get_algorithm_name(self):
         return self.flex_compensation_algorithm_name
 
-    def calc_arrays(self, pos):
+    def _sheave_snapshot(self, sheave_routes):
+        if len(sheave_routes) != self.num:
+            raise ValueError("Expected one sheave route per axis")
+        # Keep each backing buffer alive for the entire C call.
+        buffers = [self.ffi_main.new("struct hp_sheave_contact[]", contacts)
+                   for _, contacts in sheave_routes]
+        routes = self.ffi_main.new("struct hp_sheave_route[]", [
+            (before, len(buffer), buffer)
+            for (before, _), buffer in zip(sheave_routes, buffers)])
+        return buffers, routes
+
+    def calc_arrays(self, pos, sheave_routes=None):
+        """Evaluate one pose. Optional routes are (carrying_before, contacts)
+        in axis order. Each contact supplies (signed drop N, grip ratio,
+        carrying_after). The snapshot applies only to this query.
+        """
         if not self.ptr or not self.num:
             return [], []
         distances = self.ffi_main.new("double[]", self.num)
         flex = self.ffi_main.new("double[]", self.num)
-        self.ffi_lib.winch_flex_calc_arrays(self.ptr, pos[0], pos[1], pos[2],
-                                            distances, flex)
+        if sheave_routes is None:
+            self.ffi_lib.winch_flex_calc_arrays(self.ptr, *pos[:3], distances, flex)
+        else:
+            buffers, routes = self._sheave_snapshot(sheave_routes)
+            if not self.ffi_lib.winch_flex_calc_sheave_arrays(
+                    self.ptr, *pos[:3], routes, self.num, distances, flex):
+                raise ValueError("Invalid sheave state or inactive flex model")
         return ([distances[i] for i in range(self.num)],
                 [flex[i] for i in range(self.num)])
 
@@ -257,7 +277,7 @@ class WinchKinematics:
         self._halley_hybrid_iters = 3
     def get_steppers(self):
         return list(self.steppers)
-    def calc_position(self, stepper_positions):
+    def calc_position(self, stepper_positions, sheave_routes=None):
         flex_ptr = self.flex_helper.get_ptr()
         ffi_main, ffi_lib = self.flex_helper.ffi_main, self.flex_helper.ffi_lib
         if not flex_ptr or ffi_main is None or ffi_lib is None:
@@ -272,15 +292,21 @@ class WinchKinematics:
         out_pos = ffi_main.new("double[3]")
         out_cost = ffi_main.new("double[1]")
         out_iters = ffi_main.new("int[1]")
-        ok = ffi_lib.winch_forward_solve(
+        routes = ffi_main.NULL
+        count = 0
+        if sheave_routes is not None:
+            buffers, routes = self.flex_helper._sheave_snapshot(sheave_routes)
+            count = len(buffers)
+        ok = ffi_lib.winch_forward_solve_at_sheave_state(
             flex_ptr, motor_c, guess_c,
             self._halley_eta, self._halley_tol,
             self._halley_hybrid_iters, self._halley_max_iters,
-            out_pos, out_cost, out_iters)
+            out_pos, out_cost, out_iters, routes, count)
         if not ok:
             return [None, None, None]
         result = [out_pos[0], out_pos[1], out_pos[2]]
-        self._last_forward = result
+        if sheave_routes is None:
+            self._last_forward = result
         return result
     def set_position(self, newpos, homing_axes):
         for s in self.steppers:
