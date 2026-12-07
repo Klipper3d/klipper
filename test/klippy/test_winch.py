@@ -66,7 +66,8 @@ class WinchFlexHelperTests(unittest.TestCase):
                      guy_wires=None, buildup_factor=0.0,
                      mechanical_advantage=None, lines_per_axis=None,
                      attachments=None, algorithm='qp', ignore_pretension=False, anchor_mode='none',
-                     spool_flattening=0.0, strained_spool_storage=False):
+                     spool_flattening=0.0, strained_spool_storage=False,
+                     home_tension=None, initial_storage_tension=None):
         num = len(anchors)
         if attachments is None:
             attachments = [(0.0, 0.0, 0.0)] * num
@@ -95,6 +96,10 @@ class WinchFlexHelperTests(unittest.TestCase):
             options['winch_guy_wire_lengths'] = list_str(guy_wires)
         if lines_per_axis is not None:
             options['winch_lines_per_axis'] = int_list_str(lines_per_axis)
+        if home_tension is not None:
+            options['winch_home_tension'] = list_str(home_tension)
+        if initial_storage_tension is not None:
+            options['winch_initial_storage_tension'] = list_str(initial_storage_tension)
         cfg['printer'] = options
         wrapper = configfile.ConfigWrapper(DummyPrinter(), cfg, {}, 'printer')
         return WinchFlexHelper(tuple(anchors), tuple(attachments), wrapper)
@@ -289,27 +294,51 @@ class WinchFlexHelperTests(unittest.TestCase):
         ma, n, guy = (2, 2, 2, 4), (2, 2, 2, 3), (528.3, 528.3, 528.3, 398.9)
         kwargs = dict(spring=spring, min_force=[force] * 4, max_force=[force] * 4,
                       mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy)
-        plain = self.build_helper(FOUR_ANCHORS_DEFAULT, **kwargs)
-        stored = self.build_helper(FOUR_ANCHORS_DEFAULT, spool_flattening=.015,
-                                   strained_spool_storage=True, **kwargs)
-        for helper in (plain, stored):
+        plain_preloaded = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, home_tension=[force] * 4, **kwargs)
+        stored_preloaded = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spool_flattening=.015,
+            strained_spool_storage=True, home_tension=[force] * 4,
+            initial_storage_tension=[force] * 4, **kwargs)
+        # Deliberate G5 != S6 regression: home_tension=20 N (G5) while initial_storage_tension omitted -> default 0 N (S6)!
+        stored_decoupled_default = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spool_flattening=.015,
+            strained_spool_storage=True, home_tension=[force] * 4, **kwargs)
+        plain_zero = self.build_helper(FOUR_ANCHORS_DEFAULT, **kwargs)
+        stored_zero = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spool_flattening=.015,
+            strained_spool_storage=True, **kwargs)
+        for helper in (plain_preloaded, stored_preloaded, stored_decoupled_default, plain_zero, stored_zero):
             helper.set_active(True)
             for i, u in enumerate(ma):
                 helper.set_spool_params(i, 2. * math.pi * radius / u, 3200.)
+        home_d = [math.sqrt(sum(c * c for c in g)) for g in FOUR_ANCHORS_DEFAULT]
         for pos in ((0.0, 0.0, 0.0), (300.0, -200.0, 50.0), (-500., 400., 600.)):
-            distances, flex = plain.calc_arrays(pos)
-            _, stored_flex = stored.calc_arrays(pos)
-            for i, (d, f, g) in enumerate(zip(stored_flex, flex, FOUR_ANCHORS_DEFAULT)):
+            distances, flex_pre = plain_preloaded.calc_arrays(pos)
+            _, stored_pre_flex = stored_preloaded.calc_arrays(pos)
+            _, stored_dec_flex = stored_decoupled_default.calc_arrays(pos)
+            _, flex_zero = plain_zero.calc_arrays(pos)
+            _, stored_zero_flex = stored_zero.calc_arrays(pos)
+            for i, (d_pre, d_dec, f_pre, d_zero, f_zero, g0) in enumerate(zip(
+                    stored_pre_flex, stored_dec_flex, flex_pre, stored_zero_flex, flex_zero, home_d)):
                 tension = force / (ma[i] * n[i])
                 sink = .015 * tension / radius ** 2
-                payout = (1. + tension / spring) / (1. - sink)
-                line = distances[i] - math.sqrt(sum(c * c for c in g)) + f
-                self.assertAlmostEqual(line + d - f, line * payout, places=9)
-        steppers = [ffi.gc(lib.winch_stepper_alloc(stored.ptr, i), lib.free) for i in range(4)]
+                payout_factor = (1. + tension / spring) / (1. - sink)
+                rest_pre = distances[i] - g0 + f_pre
+                self.assertAlmostEqual(rest_pre + d_pre - f_pre, rest_pre * payout_factor, places=9)
+                # With home_tension=force (G5) and omitted initial_storage_tension (default 0 N, S6),
+                # elastic stretch still uses f_pre while unwind draws rho_init=1 (0 storage on unwind).
+                expected_dec_factor = 1.0 if rest_pre >= 0. else payout_factor
+                self.assertAlmostEqual(rest_pre + d_dec - f_pre, rest_pre * expected_dec_factor, places=9)
+                # Under S6 with home_tension=0 and initial_storage_tension=0, unwinding (>0) draws rho_init=1.
+                rest_zero = distances[i] - g0 + f_zero
+                expected_zero_factor = 1.0 if rest_zero >= 0. else payout_factor
+                self.assertAlmostEqual(rest_zero + d_zero - f_zero, rest_zero * expected_zero_factor, places=9)
+        steppers = [ffi.gc(lib.winch_stepper_alloc(stored_preloaded.ptr, i), lib.free) for i in range(4)]
         for pos in ((300.0, -200.0, 50.0), (-500., 400., 600.)):
             motor = ffi.new('double[]', [lib.itersolve_calc_position_from_coord(stp, *pos) for stp in steppers])
             out, cost, iters = ffi.new('double[3]'), ffi.new('double[1]'), ffi.new('int[1]')
-            self.assertTrue(lib.winch_forward_solve(stored.ptr, motor, ffi.new('double[3]', [0., 0., 0.]),
+            self.assertTrue(lib.winch_forward_solve(stored_preloaded.ptr, motor, ffi.new('double[3]', [0., 0., 0.]),
                 .001, .001, 3, 30, out, cost, iters))
             for actual, wanted in zip(out, pos):
                 self.assertAlmostEqual(actual, wanted, delta=.01)
@@ -317,9 +346,486 @@ class WinchFlexHelperTests(unittest.TestCase):
                         dict(buildup_factor=.007, strained_spool_storage=True),
                         dict(spool_flattening=float('nan')),
                         dict(spring=0., strained_spool_storage=True),
-                        dict(spring=float('inf'), spool_flattening=.015)):
+                        dict(spring=float('inf'), spool_flattening=.015),
+                        dict(initial_storage_tension=[-1.0] * 4),
+                        dict(initial_storage_tension=[float('nan')] * 4)):
             with self.assertRaises(configfile.error):
                 self.build_helper(FOUR_ANCHORS_DEFAULT, **options)
+
+    def test_spool_timeline_flush_speculative_and_lifecycle_invariants(self):
+        radius, steps_per_rev = 30.0, 3200.0
+        ma, n = (2, 2, 2, 4), (2, 2, 2, 3)
+        guy = (528.3, 528.3, 528.3, 398.9)
+        helper = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spring=18000.0, mover_weight=2.0,
+            min_force=[12.0] * 4, max_force=[120.0] * 4,
+            mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy,
+            spool_flattening=.030, strained_spool_storage=True,
+            home_tension=[35.0] * 4, initial_storage_tension=[15.0] * 4)
+        helper.set_active(True)
+        for i, u in enumerate(ma):
+            helper.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
+        # Startup initializes storage history as uncertain (advisory, non-blocking) even with default S6=0.
+        self.assertTrue(helper.is_uncertain())
+        helper_default_s6 = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spring=18000.0, mover_weight=2.0,
+            min_force=[12.0] * 4, max_force=[120.0] * 4,
+            mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy,
+            spool_flattening=.030, strained_spool_storage=True,
+            home_tension=[35.0] * 4)
+        helper_default_s6.set_active(True)
+        for i, u in enumerate(ma):
+            helper_default_s6.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
+        self.assertTrue(helper_default_s6.is_uncertain())
+        steppers = [ffi.gc(lib.winch_stepper_alloc(helper.ptr, i), lib.free) for i in range(4)]
+
+        # Build a trapq trajectory with multi-segment reversals & varying tensions.
+        tq = ffi.gc(lib.trapq_alloc(), lib.trapq_free)
+        waypoints = [
+            (0.0, 0.0, 0.0),
+            (350.0, -280.0, 120.0),
+            (-320.0, 340.0, 260.0),
+            (220.0, 180.0, 90.0),
+            (0.0, 0.0, 0.0),
+        ]
+        t_cur = 1.0
+        for p0, p1 in zip(waypoints[:-1], waypoints[1:]):
+            dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            cruise_v = 200.0
+            dur = dist / cruise_v
+            lib.trapq_append(tq, t_cur, 0.0, dur, 0.0,
+                             p0[0], p0[1], p0[2],
+                             dx / dist, dy / dist, dz / dist,
+                             cruise_v, cruise_v, 0.0)
+            t_cur += dur
+
+        # Exercise real C trapq + steppersyncmgr + itersolve step generation across split flushes.
+        ssm = ffi.gc(lib.steppersyncmgr_alloc(), lib.steppersyncmgr_free)
+        ss = lib.steppersyncmgr_alloc_steppersync(ssm)
+        lib.steppersync_set_time(ss, 0., 1_000_000.)
+        for idx, stp in enumerate(steppers):
+            lib.itersolve_set_trapq(stp, tq, 2. * math.pi * radius / (ma[idx] * steps_per_rev))
+            lib.itersolve_set_position(stp, 0., 0., 0.)
+            se = lib.steppersync_alloc_syncemitter(ss, f"s{idx}".encode(), 1)
+            lib.syncemitter_set_stepper_kinematics(se, stp)
+
+        # Flush half first (mid-trajectory) to test incremental timeline horizon & speculative non-mutation.
+        before_spec = [helper.get_spool_summary(i) for i in range(4)]
+        _ = helper.calc_arrays((200.0, -100.0, 80.0))
+        _ = [lib.itersolve_calc_position_from_coord(s, -250.0, 250.0, 150.0) for s in steppers]
+        after_spec = [helper.get_spool_summary(i) for i in range(4)]
+        self.assertEqual(before_spec, after_spec)
+
+        mid_t = 0.5 * (1.0 + t_cur)
+        helper.prepare_flush(tq, mid_t, 0.0)
+        self.assertEqual(lib.steppersyncmgr_gen_steps(ssm, max(0., mid_t - 0.2), mid_t, 0.0), ffi.NULL)
+        # Speculative query after mid-flush must NOT mutate state and must match direct midpoint evaluation.
+        mid_summary = [helper.get_spool_summary(i) for i in range(4)]
+        q_pose = (300.0, 100.0, 150.0)
+        q_dist, q_flex = helper.calc_arrays(q_pose)
+        orig_dist, _ = helper.calc_arrays((0.0, 0.0, 0.0))
+        q_spec = [lib.itersolve_calc_position_from_coord(s, *q_pose) for s in steppers]
+        self.assertEqual(mid_summary, [helper.get_spool_summary(i) for i in range(4)])
+        for idx, (got_q, d, fl, o) in enumerate(zip(q_spec, q_dist, q_flex, orig_dist)):
+            self.assertAlmostEqual(got_q, d - o + fl, places=9)
+
+        # Flush rest of trajectory and verify stepgen commanded_pos agrees with timeline & forward solve recovers (0,0,0).
+        helper.prepare_flush(tq, t_cur + 0.5, 0.0)
+        self.assertEqual(lib.steppersyncmgr_gen_steps(ssm, t_cur + 0.25, t_cur + 0.5, 0.0), ffi.NULL)
+        stepgen_pos = [lib.itersolve_get_commanded_pos(s) for s in steppers]
+        motor_at_end = ffi.new('double[]', [
+            lib.itersolve_calc_position_from_coord(s, *waypoints[-1]) for s in steppers])
+        for sg, m_end, u in zip(stepgen_pos, motor_at_end, ma):
+            self.assertAlmostEqual(sg, m_end, delta=2. * math.pi * radius / (u * steps_per_rev) + 1e-6)
+        out_pos, out_cost, out_iters = ffi.new('double[3]'), ffi.new('double[1]'), ffi.new('int[1]')
+        ok = lib.winch_forward_solve(
+            helper.ptr, motor_at_end, ffi.new('double[3]', [50., 50., 50.]),
+            1e-3, 1e-3, 3, 30, out_pos, out_cost, out_iters)
+        self.assertTrue(ok)
+        for c in out_pos:
+            self.assertAlmostEqual(c, 0.0, delta=0.01)
+
+        # Halted homing checkpoint & reconciliation vs G92 coil preservation vs shutdown rollback.
+        helper.save_checkpoint(t_cur)
+        chk = [helper.get_spool_summary(i, use_checkpoint=True) for i in range(4)]
+        helper.commit_pose((300.0, -250.0, 100.0))
+        self.assertNotEqual([helper.get_spool_summary(i) for i in range(4)], chk)
+        # Simulates homing calc_position(use_checkpoint=True) solving relative to checkpoint, then reconciling haltpos.
+        helper.reconcile_pose((120.0, -90.0, 40.0), from_checkpoint=True)
+        reconciled = [helper.get_spool_summary(i) for i in range(4)]
+        # Non-homing set_position preserves coils (G92 itself only adjusts base_position).
+        kin = WinchKinematics.__new__(WinchKinematics)
+        kin.flex_helper = helper
+        kin._homing_in_progress = False
+        kin._last_forward = None
+        kin.steppers = []
+        kin.set_position([120.0, -90.0, 40.0], "")
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], reconciled)
+
+        # Ordinary WinchKinematics.home (G28 / homing) rebases software coordinates WITHOUT resetting
+        # drum winding history or clearing sticky uncertainty; only WINCH_RESET_SPOOL_HISTORY resets!
+        kin.toolhead = Mock()
+        kin.toolhead.print_time = 0.0
+        kin.toolhead.get_last_move_time.return_value = 0.0
+        homing_state = Mock()
+        homing_state.set_homed_position.side_effect = lambda pos: kin.set_position(pos, "xyz")
+        pre_home = [helper.get_spool_summary(i) for i in range(4)]
+        pre_home_deficits = [r - e for e, r, _ in pre_home]
+        pre_home_counts = [c for _, _, c in pre_home]
+        helper.set_uncertain(True)
+        kin.home(homing_state)
+        self.assertEqual([helper.get_spool_summary(i)[2] for i in range(4)], pre_home_counts)
+        for (e, r, _), df in zip([helper.get_spool_summary(i) for i in range(4)], pre_home_deficits):
+            self.assertAlmostEqual(r - e, df, places=9)
+        self.assertTrue(helper.is_uncertain())
+        kin.toolhead.get_position.return_value = (0.0, 0.0, 0.0)
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], [(0.0, 0.0, 0)] * 4)
+
+        # Standalone SET_KINEMATIC_POSITION (homing_axes="xyz" outside homing) rebases enc/rest
+        # WITHOUT wiping coils or losing rest_mm - enc_mm deficit; WINCH_RESET_SPOOL_HISTORY resets.
+        helper.commit_pose((0.0, 0.0, 300.0))
+        helper.commit_pose((0.0, 0.0, 120.0))
+        pre_rebase = [helper.get_spool_summary(i) for i in range(4)]
+        pre_deficits = [r - e for e, r, _ in pre_rebase]
+        pre_counts = [c for _, _, c in pre_rebase]
+        self.assertGreater(max(pre_counts), 0)
+        kin.set_position([120.0, -90.0, 40.0], "xyz")
+        self.assertEqual([helper.get_spool_summary(i)[2] for i in range(4)], pre_counts)
+        for idx, ((e, r, _), df) in enumerate(zip(
+                [helper.get_spool_summary(i) for i in range(4)], pre_deficits)):
+            self.assertAlmostEqual(r - e, df, places=9)
+        helper.commit_pose((120.0, -90.0, 40.0))
+        self.assertEqual([helper.get_spool_summary(i)[2] for i in range(4)], pre_counts)
+        gcmd_rst = Mock()
+        kin.toolhead.get_position.return_value = (120.0, -90.0, 40.0)
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(gcmd_rst)
+        self.assertEqual([helper.get_spool_summary(i)[2] for i in range(4)], [0] * 4)
+        kin.set_position([0.0, 0.0, 0.0], "xyz")
+        for e, r, c in [helper.get_spool_summary(i) for i in range(4)]:
+            self.assertAlmostEqual(e, r, places=12)
+            self.assertEqual(c, 0)
+        kin.toolhead.get_position.return_value = (0.0, 0.0, 0.0)
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], [(0.0, 0.0, 0)] * 4)
+
+        # M666 F0 -> F1 with real float print_time preserves coils & keeps pre-existing uncertainty sticky.
+        self.assertEqual(helper.get_spool_summary(3)[2], 0)
+        pose_paused = (-250.0, -200.0, 100.0)
+        helper.commit_pose(pose_paused)
+        max_coils_before = max(helper.get_spool_summary(i)[2] for i in range(4))
+        self.assertGreater(max_coils_before, 0)
+        summary_before_f0 = [helper.get_spool_summary(i) for i in range(4)]
+        kin.toolhead, kin.stepper_enable, kin.force_move = Mock(), Mock(), Mock()
+        kin.toolhead.get_position.return_value = pose_paused
+        kin.toolhead.print_time = 10.0
+        kin.pretension_speed, kin.pretension_accel, kin.pretension_min_delta = 5., 1., 1e-4
+        kin.steppers = []
+        for idx, u in enumerate(ma):
+            st = MCU_stepper.__new__(MCU_stepper)
+            st._name = 'stepper_' + chr(ord('a') + idx)
+            st._step_dist, st._mcu_position_offset = 2. * math.pi * radius / (u * steps_per_rev), 0.
+            st._stepper_kinematics = steppers[idx]
+            kin.steppers.append(st)
+        kin._raw_stepper_kins = list(steppers)
+        kin.set_position(pose_paused, "")
+        for mode in (0, 1):
+            gcmd = Mock()
+            gcmd.get_int.side_effect = lambda key, *args, **kwargs: mode if key == 'F' else None
+            kin.cmd_M666(gcmd)
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], summary_before_f0)
+        q_after = [lib.itersolve_calc_position_from_coord(s, 100.0, 100.0, 80.0) for s in steppers]
+        self.assertNotEqual(q_after, [lib.itersolve_calc_position_from_coord(s, 0., 0., 0.) for s in steppers])
+
+        # Reconciling finite motor endpoints MUST NOT clear previously accumulated uncertainty;
+        # non-finite endpoints MUST set uncertainty; discard_after_ex MUST preserve sticky uncertainty.
+        helper.set_uncertain(True)
+        helper.reconcile_motor_positions([0.0] * 4, (0.0, 0.0, 0.0), from_checkpoint=False)
+        self.assertTrue(helper.is_uncertain())
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+        # Checkpoint restoration from an older certain snapshot MUST preserve subsequent uncertainty.
+        helper.commit_pose((200.0, -150.0, 80.0))
+        helper.save_checkpoint(t_cur + 1.0)
+        helper.commit_pose((280.0, -200.0, 120.0))
+        helper.set_uncertain(True)
+        helper.reconcile_pose((120.0, -90.0, 40.0), from_checkpoint=True)
+        self.assertTrue(helper.is_uncertain())
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+        helper.commit_pose((200.0, -150.0, 80.0))
+        helper.save_checkpoint(t_cur + 2.0)
+        helper.set_uncertain(True)
+        helper.reconcile_motor_positions([0.0] * 4, (0.0, 0.0, 0.0), from_checkpoint=True)
+        self.assertTrue(helper.is_uncertain())
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+        helper.reconcile_motor_positions([float('nan'), 0.0, 0.0, 0.0], (0.0, 0.0, 0.0), from_checkpoint=False)
+        self.assertTrue(helper.is_uncertain())
+        helper.discard_after_ex(None, 0.0, mark_uncertain=False)
+        self.assertTrue(helper.is_uncertain())
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+
+        # Moving under M666 F0 MUST continue tracking physical coils and feed cleanly into F1.
+        kin.toolhead.get_position.return_value = (150.0, 150.0, 220.0)
+        gcmd_f0 = Mock()
+        gcmd_f0.get_int.side_effect = lambda key, *args, **kwargs: 0 if key == 'F' else None
+        kin.cmd_M666(gcmd_f0)
+        helper.commit_pose((0.0, 0.0, 350.0))
+        self.assertGreater(helper.get_spool_summary(3)[2], 0)
+        self.assertTrue(helper.is_spool_tracked())
+        kin.toolhead.get_position.return_value = (0.0, 0.0, 350.0)
+        for idx, st in enumerate(kin.steppers):
+            st.set_position((0.0, 0.0, 350.0))
+        gcmd_f1 = Mock()
+        gcmd_f1.get_int.side_effect = lambda key, *args, **kwargs: 1 if key == 'F' else None
+        kin.cmd_M666(gcmd_f1)
+        self.assertGreater(helper.get_spool_summary(3)[2], 0)
+        self.assertLess(helper.get_spool_summary(3)[0], helper.get_spool_summary(3)[1])
+
+        # Shutdown sets HP_PHYSICS_FLAG_UNCERTAIN and clears homing flag; ordinary home() keeps it sticky;
+        # WINCH_RESET_SPOOL_HISTORY clears it.
+        kin._homing_in_progress = True
+        kin.printer = Mock()
+        kin.printer.lookup_object.return_value = None
+        kin.axes_min = kin.axes_max = (0.0, 0.0, 0.0)
+        kin._on_shutdown()
+        self.assertFalse(kin._homing_in_progress)
+        status_shut = kin.get_status(0.0)['spool_history']
+        self.assertTrue(status_shut['uncertain'])
+        self.assertTrue(status_shut['tracked'])
+        kin.home(homing_state)
+        self.assertTrue(kin.get_status(0.0)['spool_history']['uncertain'])
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(kin.get_status(0.0)['spool_history']['uncertain'])
+
+        helper.set_active(True)
+        kin.toolhead.get_last_move_time.return_value = 2.0
+        kin.home(homing_state)
+        kin._on_homing_move_begin(None)
+        self.assertTrue(kin._homing_in_progress)
+        helper.commit_pose((250.0, -180.0, 90.0))
+        kin.set_position([120.0, -90.0, 45.0], "")  # movepos reconciled + checkpoint updated
+        self.assertAlmostEqual(helper.get_spool_summary(0, use_checkpoint=True)[0],
+                               helper.get_spool_summary(0, use_checkpoint=False)[0], places=9)
+        kin._on_homing_move_end(None)
+        self.assertFalse(kin._homing_in_progress)
+
+        # Batch mode (can_pause=False, clear_history_time=0.0) bounds timeline growth cleanly.
+        tq_long = ffi.gc(lib.trapq_alloc(), lib.trapq_free)
+        t_pos = 0.0
+        p_cur = (0.0, 0.0, 0.0)
+        for step_k in range(100):
+            p_next = (150.0 if (step_k % 2 == 0) else -150.0, 80.0, 50.0 + step_k)
+            dx, dy, dz = p_next[0] - p_cur[0], p_next[1] - p_cur[1], p_next[2] - p_cur[2]
+            d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            dur = d / 100.0
+            lib.trapq_append(tq_long, t_pos, 0.0, dur, 0.0, p_cur[0], p_cur[1], p_cur[2],
+                             dx / d, dy / d, dz / d, 100.0, 100.0, 0.0)
+            t_pos += dur
+            p_cur = p_next
+        kin.motion_queuing = Mock(can_pause=False, kin_flush_delay=0.001, clear_history_time=0.0)
+        kin.toolhead.get_trapq.return_value = tq_long
+        kin._on_flush(0.0, t_pos + 1.0)
+        # Reconfigure from 4 anchors to 5 anchors after timeline allocation (must not overflow).
+        helper_re = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spool_flattening=0.02, strained_spool_storage=True)
+        helper_re.set_active(True)
+        helper_re.prepare_flush(tq_long, 2.0, 0.0)
+        anc5 = ffi.new('double[]', [float(c) for p in FIVE_ANCHORS_DEFAULT for c in p])
+        att5 = ffi.new('double[]', [0.0] * 15)
+        min5 = ffi.new('double[]', [3.0] * 5)
+        max5 = ffi.new('double[]', [120.0] * 5)
+        guy5 = ffi.new('double[]', [0.0] * 5)
+        ma5 = ffi.new('int[]', [1] * 5)
+        lpa5 = ffi.new('int[]', [1] * 5)
+        lib.winch_flex_configure(
+            helper_re.ptr, 5, anc5, att5, 0.0, 2.0, 18000.0, min5, max5, guy5,
+            1, 0, 0, ma5, lpa5, 0.02, 1)
+        helper_re.num = 5
+        helper_re.prepare_flush(tq_long, 2.0, 0.0)
+        s4 = helper_re.get_spool_summary(4)
+        self.assertTrue(math.isfinite(s4[0]) and math.isfinite(s4[1]))
+        self.assertGreaterEqual(s4[2], 0)
+        self.assertGreater(abs(s4[0]), 0.0)
+
+        # Input shaper forwarding preserves stepgen timeline lookup while keeping coord queries read-only,
+        # AND winch_flex_set_shaper integrates the actual shaped trajectory (pre/post active + reversal)
+        # rather than the unshaped trapq!
+        raw_sh_sk = ffi.gc(lib.winch_stepper_alloc(helper.ptr, 0), lib.free)
+        shaper_sk = ffi.gc(lib.input_shaper_alloc(), lib.free)
+        self.assertEqual(lib.input_shaper_set_sk(shaper_sk, raw_sh_sk), 0)
+        # Wide ZV pulses so shaped smoothing noticeably rounds a sharp X reversal while Z changes tension.
+        a_p = ffi.new('double[]', [0.5, 0.5])
+        t_p = ffi.new('double[]', [-0.04, 0.04])
+        self.assertEqual(lib.input_shaper_set_shaper_params(shaper_sk, b'x', 2, a_p, t_p), 0)
+        a_z = ffi.new('double[]', [0.5, 0.5])
+        t_z = ffi.new('double[]', [-0.03, 0.03])
+        self.assertEqual(lib.input_shaper_set_shaper_params(shaper_sk, b'z', 2, a_z, t_z), 0)
+        tq_sh = ffi.gc(lib.trapq_alloc(), lib.trapq_free)
+        # Sharp reversal at t=2.0 while Z rises from 0 -> 180 -> 360 (changing static tension)
+        d1 = math.sqrt(180.0**2 + 180.0**2)
+        lib.trapq_append(tq_sh, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 180.0 / d1, 0.0, 180.0 / d1, d1, d1, 0.0)
+        lib.trapq_append(tq_sh, 2.0, 0.0, 1.0, 0.0, 180.0, 0.0, 180.0, -180.0 / d1, 0.0, 180.0 / d1, d1, d1, 0.0)
+        helper_ref_sh = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spring=18000.0, mover_weight=2.0,
+            min_force=[12.0] * 4, max_force=[120.0] * 4,
+            mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy,
+            spool_flattening=.030, strained_spool_storage=True,
+            home_tension=[35.0] * 4, initial_storage_tension=[15.0] * 4)
+        helper_ref_sh.set_active(True)
+        for i, u in enumerate(ma):
+            helper_ref_sh.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
+        # Independent Python shaped trajectory reference matching C integrate_trapq_segment 2ms cadence
+        def _raw_pos(t):
+            if t <= 1.0:
+                return (0.0, 0.0, 0.0)
+            if t <= 2.0:
+                u = t - 1.0
+                return (180.0 * u, 0.0, 180.0 * u)
+            if t <= 3.0:
+                u = t - 2.0
+                return (180.0 * (1.0 - u), 0.0, 180.0 + 180.0 * u)
+            return (0.0, 0.0, 360.0)
+        for k in range(int(round((3.04 - 0.96) / 0.001)) + 1):
+            tk = 0.96 + 0.001 * k
+            x_sh = 0.5 * _raw_pos(tk - 0.04)[0] + 0.5 * _raw_pos(tk + 0.04)[0]
+            z_sh = 0.5 * _raw_pos(tk - 0.03)[2] + 0.5 * _raw_pos(tk + 0.03)[2]
+            helper_ref_sh.commit_pose((x_sh, 0.0, z_sh))
+        # Walk trapq to evaluate exact shaped coords across pre/active/post tails
+        helper.reset_physics_state()
+        helper.set_shaper(shaper_sk)
+        lib.itersolve_set_trapq(shaper_sk, tq_sh, 2. * math.pi * radius / (ma[0] * steps_per_rev))
+        lib.itersolve_set_position(shaper_sk, 0.0, 0.0, 0.0)
+        ssm_sh = ffi.gc(lib.steppersyncmgr_alloc(), lib.steppersyncmgr_free)
+        ss_sh = lib.steppersyncmgr_alloc_steppersync(ssm_sh)
+        lib.steppersync_set_time(ss_sh, 0., 1_000_000.)
+        se_sh = lib.steppersync_alloc_syncemitter(ss_sh, b'sh0', 1)
+        lib.syncemitter_set_stepper_kinematics(se_sh, shaper_sk)
+        helper.prepare_flush(tq_sh, 3.1, 0.0)
+        self.assertEqual(lib.steppersyncmgr_gen_steps(ssm_sh, 0.0, 3.1, 0.0), ffi.NULL)
+        sh_end = lib.itersolve_get_commanded_pos(shaper_sk)
+        expected_end = lib.itersolve_calc_position_from_coord(shaper_sk, 0.0, 0.0, 360.0)
+        self.assertAlmostEqual(sh_end, expected_end, delta=0.02)
+        for ax in range(4):
+            got_e, got_r, _ = helper.get_spool_summary(ax)
+            ref_e, ref_r, _ = helper_ref_sh.get_spool_summary(ax)
+            self.assertAlmostEqual(got_e, ref_e, delta=1e-3)
+            self.assertAlmostEqual(got_r, ref_r, delta=1e-3)
+        # Compare shaped history vs unshaped flush on the same reversal path (must differ measurably near reversal!).
+        helper_unshaped = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spring=18000.0, mover_weight=2.0,
+            min_force=[12.0] * 4, max_force=[120.0] * 4,
+            mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy,
+            spool_flattening=.030, strained_spool_storage=True,
+            home_tension=[35.0] * 4, initial_storage_tension=[15.0] * 4)
+        helper_unshaped.set_active(True)
+        for i, u in enumerate(ma):
+            helper_unshaped.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
+        helper_unshaped.prepare_flush(tq_sh, 3.1, 0.0)
+        # Shaped rounding at x=180 winds less than unshaped sharp corner -> distinct rest/enc state, zero uncertainty.
+        self.assertNotAlmostEqual(helper.get_spool_summary(2)[0], helper_unshaped.get_spool_summary(2)[0], delta=1e-4)
+        self.assertNotAlmostEqual(helper.get_spool_summary(3)[0], helper_unshaped.get_spool_summary(3)[0], delta=5e-5)
+        self.assertFalse(helper.is_uncertain())
+        before_sh_spec = helper.get_spool_summary(0)
+        _ = lib.itersolve_calc_position_from_coord(shaper_sk, 200.0, -100.0, 50.0)
+        self.assertEqual(helper.get_spool_summary(0), before_sh_spec)
+        helper.set_shaper(None)
+
+        # Sub-knot discard_after_ex(tq, t_mid) interpolates smoothly without introducing uncertainty,
+        # while uninterpolated discard_after(t_mid) flags uncertainty and shutdown always flags uncertainty.
+        helper.reset_physics_state()
+        tq2 = ffi.gc(lib.trapq_alloc(), lib.trapq_free)
+        lib.trapq_append(tq2, 0.0, 0.0, 1.0, 0.0, 0., 0., 0., -0.6, -0.8, 0.0, 200.0, 200.0, 0.0)
+        lib.trapq_append(tq2, 1.0, 0.0, 1.0, 0.0, -120., -160., 0., 0.6, 0.8, 0.0, 200.0, 200.0, 0.0)
+        helper.prepare_flush(tq2, 2.5, 0.0)
+        helper.discard_after_ex(tq2, 1.357, mark_uncertain=False)
+        self.assertFalse(helper.is_uncertain())
+        snap_interp = [helper.get_spool_summary(i) for i in range(4)]
+
+        helper.reset_physics_state()
+        tq_mid_ref = ffi.gc(lib.trapq_alloc(), lib.trapq_free)
+        lib.trapq_append(tq_mid_ref, 0.0, 0.0, 1.0, 0.0, 0., 0., 0., -0.6, -0.8, 0.0, 200.0, 200.0, 0.0)
+        lib.trapq_append(tq_mid_ref, 1.0, 0.0, 0.357, 0.0, -120., -160., 0., 0.6, 0.8, 0.0, 200.0, 200.0, 0.0)
+        helper.prepare_flush(tq_mid_ref, 1.357, 0.0)
+        for a, b in zip(snap_interp, [helper.get_spool_summary(i) for i in range(4)]):
+            self.assertAlmostEqual(a[0], b[0], delta=1e-4)
+            self.assertAlmostEqual(a[1], b[1], delta=1e-4)
+
+        helper.reset_physics_state()
+        helper.prepare_flush(tq2, 2.5, 0.0)
+        helper.discard_after(1.357)
+        self.assertTrue(helper.is_uncertain())
+
+        # Note: discard_after at an exact knot preserves sticky uncertainty if already set!
+        helper.discard_after_ex(tq2, 1.0, mark_uncertain=False)
+        self.assertTrue(helper.is_uncertain())
+        helper.reset_physics_state()
+        helper.prepare_flush(tq2, 2.5, 0.0)
+        helper.discard_after(1.0)
+        self.assertFalse(helper.is_uncertain())
+        snap_discarded = [helper.get_spool_summary(i) for i in range(4)]
+
+        helper.reset_physics_state()
+        tq_ref = ffi.gc(lib.trapq_alloc(), lib.trapq_free)
+        lib.trapq_append(tq_ref, 0.0, 0.0, 1.0, 0.0, 0., 0., 0., -0.6, -0.8, 0.0, 200.0, 200.0, 0.0)
+        helper.prepare_flush(tq_ref, 1.0, 0.0)
+        for a, b in zip(snap_discarded, [helper.get_spool_summary(i) for i in range(4)]):
+            self.assertAlmostEqual(a[0], b[0], delta=1e-12)
+            self.assertAlmostEqual(a[1], b[1], delta=1e-12)
+            self.assertEqual(a[2], b[2])
+
+        # G5 vs S6 separation and non-blocking uncertainty:
+        # (a) Updating G5 home_tension via winch_flex_set_swivels after winding must NOT wipe coils or mark uncertain!
+        pre_g5 = [helper.get_spool_summary(i) for i in range(4)]
+        self.assertGreater(max(c for _, _, c in pre_g5), 0)
+        self.assertFalse(helper.is_uncertain())
+        swivel_r = ffi.new('double[]', [0.0] * 4)
+        swivel_a = ffi.new('double[]', [0.0] * 12)
+        lib.winch_flex_set_swivels(helper.ptr, swivel_r, swivel_a, ffi.new('double[]', [55.0] * 4))
+        self.assertFalse(helper.is_uncertain())
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], pre_g5)
+        lib.winch_flex_set_swivels(helper.ptr, swivel_r, swivel_a, ffi.new('double[]', [35.0] * 4))
+
+        # (b) Resending identical S6 initial_storage_tension is a no-op; changing it after motion preserves coils & sets uncertain.
+        helper.set_initial_storage_tension([15.0] * 4)
+        self.assertFalse(helper.is_uncertain())
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], pre_g5)
+        helper.set_initial_storage_tension([25.0] * 4)
+        self.assertTrue(helper.is_uncertain())
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], pre_g5)
+        self.assertEqual(kin.get_status(0.0)['spool_history']['initial_storage_tension'], [25.0] * 4)
+
+        # (c) Unknown storage history (is_uncertain() == True) MUST NOT block normal operation!
+        fake_move = Mock()
+        fake_move.end_pos = (100.0, -80.0, 60.0)
+        kin.check_move(fake_move)
+        _ = helper.calc_arrays((100.0, -80.0, 60.0))
+        _ = lib.itersolve_calc_position_from_coord(steppers[0], 100.0, -80.0, 60.0)
+        kin.home(homing_state)
+        self.assertTrue(helper.is_uncertain())
+        kin.set_position([10.0, 10.0, 10.0], "xyz")
+        self.assertTrue(helper.is_uncertain())
+        helper.prepare_flush(tq_ref, 1.0, 0.0)
+        self.assertTrue(helper.is_uncertain())
+
+        # (d) WINCH_RESET_SPOOL_HISTORY accepts optional TENSION= estimate and clears coils & uncertainty.
+        kin.toolhead.get_position.return_value = (0.0, 0.0, 0.0)
+        gcmd_t = Mock()
+        gcmd_t.get.side_effect = lambda key, default=None: '12.5' if key == 'TENSION' else default
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(gcmd_t)
+        self.assertFalse(helper.is_uncertain())
+        self.assertEqual(kin.get_status(0.0)['spool_history']['initial_storage_tension'], [12.5] * 4)
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], [(0.0, 0.0, 0)] * 4)
+        out_unwind_12 = helper.calc_arrays((0.0, 0.0, -50.0))[1][3]
+        gcmd_t0 = Mock()
+        gcmd_t0.get.side_effect = lambda key, default=None: '0.0' if key == 'TENSION' else default
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(gcmd_t0)
+        out_unwind_0 = helper.calc_arrays((0.0, 0.0, -50.0))[1][3]
+        self.assertGreater(abs(out_unwind_12 - out_unwind_0), 0.001)
 
     def line_forces(self, helper, pos, spring, guy_wire):
         distances, flex = helper.calc_arrays(pos)

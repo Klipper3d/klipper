@@ -26,7 +26,7 @@ SOURCE_FILES = [
 DEST_LIB = "c_helper.so"
 OTHER_FILES = [
     'list.h', 'serialqueue.h', 'stepcompress.h', 'steppersync.h',
-    'itersolve.h', 'pyhelper.h', 'trapq.h', 'pollreactor.h', 'msgblock.h', 'forward_workspace.h', 'swivel_pulley.h', 'line_transforms.h', 'sheave_route.h'
+    'itersolve.h', 'pyhelper.h', 'trapq.h', 'pollreactor.h', 'msgblock.h', 'forward_workspace.h', 'swivel_pulley.h', 'line_transforms.h', 'sheave_route.h', 'spool_history.h', 'physics_state.h'
 ]
 
 defs_stepcompress = """
@@ -155,6 +155,9 @@ defs_kin_winch = """
     struct hp_sheave_route { int carrying_before; size_t count; const struct hp_sheave_contact *contacts; };
     int winch_flex_calc_sheave_arrays(struct winch_flex *wf, double x, double y, double z,
         const struct hp_sheave_route *routes, size_t count, double *distances, double *flex);
+    int winch_flex_calc_at_state(struct winch_flex *wf, double x, double y, double z,
+        int use_checkpoint, const struct hp_sheave_route *routes, size_t count,
+        double *distances, double *flex);
     struct winch_flex *winch_flex_alloc(void);
     void winch_flex_free(struct winch_flex *wf);
     void winch_flex_configure(struct winch_flex *wf, int num_anchors,
@@ -167,6 +170,8 @@ defs_kin_winch = """
         double spool_flattening, int strained_spool_storage);
     void winch_flex_set_swivels(struct winch_flex *wf, const double *radii,
         const double *axes, const double *home_tension);
+    int winch_flex_set_initial_storage_tension(struct winch_flex *wf,
+        const double *initial_storage_tension);
     void winch_flex_set_spool_params(struct winch_flex *wf, int index,
         double rotation_distance, double steps_per_rotation);
     void winch_flex_calc_arrays(struct winch_flex *wf, double x, double y,
@@ -176,6 +181,25 @@ defs_kin_winch = """
     void winch_flex_set_enabled(struct winch_flex *wf, int enabled);
     double winch_flex_motor_to_line_pos(struct winch_flex *wf, int index,
         double motor_pos);
+    void winch_flex_prepare_flush(struct winch_flex *wf, struct trapq *tq,
+        double step_gen_time, double clear_history_time);
+    void winch_flex_reset_physics_state(struct winch_flex *wf);
+    void winch_flex_save_checkpoint(struct winch_flex *wf, double print_time);
+    void winch_flex_commit_pose(struct winch_flex *wf, double x, double y, double z);
+    void winch_flex_reconcile_pose(struct winch_flex *wf, double x, double y, double z,
+        int from_checkpoint);
+    void winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_pos,
+        double x, double y, double z, int from_checkpoint);
+    void winch_flex_discard_after(struct winch_flex *wf, double print_time);
+    void winch_flex_discard_after_ex(struct winch_flex *wf, struct trapq *tq,
+        double print_time, int mark_uncertain);
+    void winch_flex_rebase_pose(struct winch_flex *wf, double x, double y, double z);
+    void winch_flex_set_shaper(struct winch_flex *wf, struct stepper_kinematics *shaper_sk);
+    void winch_flex_set_uncertain(struct winch_flex *wf, int uncertain);
+    int winch_flex_is_uncertain(const struct winch_flex *wf);
+    int winch_flex_is_spool_tracked(const struct winch_flex *wf);
+    void winch_flex_get_spool_summary(const struct winch_flex *wf, int axis,
+        int use_checkpoint, double *enc_out, double *rest_out, int *count_out);
     int winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
         const double *initial_guess, double eta, double tol,
         int halley_iters, int max_iters,
@@ -185,6 +209,11 @@ defs_kin_winch = """
         int halley_iters, int max_iters,
         double *out_pos, double *out_cost, int *out_iters,
         const struct hp_sheave_route *routes, size_t count);
+    int winch_forward_solve_at_state(struct winch_flex *wf, const double *motor_pos,
+        const double *initial_guess, double eta, double tol,
+        int halley_iters, int max_iters,
+        double *out_pos, double *out_cost, int *out_iters,
+        const struct hp_sheave_route *routes, size_t count, int use_checkpoint);
     struct stepper_kinematics *winch_stepper_alloc(struct winch_flex *wf,
         int index);
 """
@@ -202,6 +231,8 @@ defs_kin_shaper = """
     int input_shaper_set_sk(struct stepper_kinematics *sk
         , struct stepper_kinematics *orig_sk);
     void input_shaper_update_sk(struct stepper_kinematics *sk);
+    int input_shaper_calc_coord(struct stepper_kinematics *sk, struct trapq *tq,
+        struct move *m, double move_time, struct coord *out);
     struct stepper_kinematics * input_shaper_alloc(void);
 """
 
