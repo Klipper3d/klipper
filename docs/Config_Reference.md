@@ -791,8 +791,10 @@ winch_initial_storage_tension:
 #   Converted to per-strand tension via
 #   winch_mechanical_advantage * winch_lines_per_axis. Independent of
 #   winch_home_tension; changing winch_home_tension preserves tracked
-#   winding history. You may omit this (default 0 N for each anchor),
-#   supply an estimate, or call WINCH_RESET_SPOOL_HISTORY [TENSION=...].
+#   winding history. Startup initializes spool history as uncertain
+#   (advisory, non-blocking) even when this defaults to 0 N; you may
+#   skip initialization, supply an estimate, or call
+#   WINCH_RESET_SPOOL_HISTORY [TENSION=...].
 winch_mechanical_advantage:
 #   Optional mechanical advantage for each anchor.
 #   If the winch force is geared by winding the line back and forth to the

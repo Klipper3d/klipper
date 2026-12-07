@@ -365,6 +365,18 @@ class WinchFlexHelperTests(unittest.TestCase):
         helper.set_active(True)
         for i, u in enumerate(ma):
             helper.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
+        # Startup initializes storage history as uncertain (advisory, non-blocking) even with default S6=0.
+        self.assertTrue(helper.is_uncertain())
+        helper_default_s6 = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spring=18000.0, mover_weight=2.0,
+            min_force=[12.0] * 4, max_force=[120.0] * 4,
+            mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy,
+            spool_flattening=.030, strained_spool_storage=True,
+            home_tension=[35.0] * 4)
+        helper_default_s6.set_active(True)
+        for i, u in enumerate(ma):
+            helper_default_s6.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
+        self.assertTrue(helper_default_s6.is_uncertain())
         steppers = [ffi.gc(lib.winch_stepper_alloc(helper.ptr, i), lib.free) for i in range(4)]
 
         # Build a trapq trajectory with multi-segment reversals & varying tensions.
@@ -531,6 +543,22 @@ class WinchFlexHelperTests(unittest.TestCase):
         # non-finite endpoints MUST set uncertainty; discard_after_ex MUST preserve sticky uncertainty.
         helper.set_uncertain(True)
         helper.reconcile_motor_positions([0.0] * 4, (0.0, 0.0, 0.0), from_checkpoint=False)
+        self.assertTrue(helper.is_uncertain())
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+        # Checkpoint restoration from an older certain snapshot MUST preserve subsequent uncertainty.
+        helper.commit_pose((200.0, -150.0, 80.0))
+        helper.save_checkpoint(t_cur + 1.0)
+        helper.commit_pose((280.0, -200.0, 120.0))
+        helper.set_uncertain(True)
+        helper.reconcile_pose((120.0, -90.0, 40.0), from_checkpoint=True)
+        self.assertTrue(helper.is_uncertain())
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+        helper.commit_pose((200.0, -150.0, 80.0))
+        helper.save_checkpoint(t_cur + 2.0)
+        helper.set_uncertain(True)
+        helper.reconcile_motor_positions([0.0] * 4, (0.0, 0.0, 0.0), from_checkpoint=True)
         self.assertTrue(helper.is_uncertain())
         kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
         self.assertFalse(helper.is_uncertain())

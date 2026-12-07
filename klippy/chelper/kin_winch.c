@@ -1278,13 +1278,15 @@ reset_timeline_cache(struct winch_flex *wf)
 }
 
 static void
-init_home_physics_states(struct winch_flex *wf)
+init_home_physics_states(struct winch_flex *wf, int uncertain)
 {
     if (!wf || wf->num_anchors <= 0)
         return;
     compute_omr_init_all(wf);
     uint32_t flags = is_spool_history_tracked(wf)
         ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
+    if (uncertain)
+        flags |= (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN;
     ++wf->physics_generation;
     hp_physics_state_init_home(&wf->physics_state, (uint16_t)wf->num_anchors,
                                flags, wf->omr_init, wf->physics_generation);
@@ -1318,7 +1320,7 @@ recalc_origin(struct winch_flex *wf)
     if (num <= 0)
         return;
     recalc_origin_geometry(wf);
-    init_home_physics_states(wf);
+    init_home_physics_states(wf, 1);
 }
 
 static int
@@ -1574,7 +1576,7 @@ winch_flex_prepare_flush(struct winch_flex *wf, struct trapq *tq,
 void __visible
 winch_flex_reset_physics_state(struct winch_flex *wf)
 {
-    init_home_physics_states(wf);
+    init_home_physics_states(wf, 0);
 }
 
 void __visible
@@ -1647,8 +1649,12 @@ winch_flex_reconcile_pose(struct winch_flex *wf, double x, double y, double z,
 {
     if (!wf || wf->num_anchors <= 0 || !isfinite(x) || !isfinite(y) || !isfinite(z))
         return;
+    int was_uncertain =
+        (wf->physics_state.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN) ? 1 : 0;
     hp_physics_state next = from_checkpoint ? wf->checkpoint_state : wf->physics_state;
     commit_pose_on_state(wf, &next, x, y, z);
+    if (was_uncertain)
+        hp_physics_state_set_uncertain(&next, 1);
     wf->physics_state = next;
     reset_timeline_cache(wf);
 }
@@ -1662,6 +1668,8 @@ winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_
         || !isfinite(x) || !isfinite(y) || !isfinite(z))
         return;
     int n = wf->num_anchors;
+    int was_uncertain =
+        (wf->physics_state.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN) ? 1 : 0;
     hp_physics_state next = from_checkpoint ? wf->checkpoint_state : wf->physics_state;
     double distances[WINCH_MAX_ANCHORS], flex[WINCH_MAX_ANCHORS];
     double rest[WINCH_MAX_ANCHORS], omr[WINCH_MAX_ANCHORS];
@@ -1688,8 +1696,8 @@ winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_
             next.spool[i].rest_mm = enc_mm;
         }
     }
-    /* Never clear pre-existing uncertainty on endpoint reconciliation; only mark on missing data. */
-    if (!all_valid)
+    /* Never clear pre-existing uncertainty on checkpoint/endpoint reconciliation; only mark on missing data. */
+    if (was_uncertain || !all_valid)
         hp_physics_state_set_uncertain(&next, 1);
     wf->physics_state = next;
     reset_timeline_cache(wf);

@@ -394,7 +394,7 @@ class WinchKinematics:
         acoords = list(zip(*self.anchors))
         self.axes_min = toolhead.Coord([min(a) for a in acoords])
         self.axes_max = toolhead.Coord([max(a) for a in acoords])
-        # Initial boot state has zero accumulated winding history; rebase without marking uncertainty.
+        # Initial boot state has unknown drum history until explicit WINCH_RESET_SPOOL_HISTORY; rebase without clearing it.
         self.set_position([0., 0., 0.], "xyz")
         # Register timeline flush callback and homing/shutdown hooks
         self.motion_queuing = self.printer.lookup_object('motion_queuing', None)
