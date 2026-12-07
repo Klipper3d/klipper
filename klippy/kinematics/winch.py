@@ -173,7 +173,7 @@ class WinchFlexHelper:
             for (before, _), buffer in zip(sheave_routes, buffers)])
         return buffers, routes
 
-    def calc_arrays(self, pos, sheave_routes=None):
+    def calc_arrays(self, pos, sheave_routes=None, use_checkpoint=False):
         """Evaluate one pose. Optional routes are (carrying_before, contacts)
         in axis order. Each contact supplies (signed drop N, grip ratio,
         carrying_after). The snapshot applies only to this query.
@@ -182,15 +182,76 @@ class WinchFlexHelper:
             return [], []
         distances = self.ffi_main.new("double[]", self.num)
         flex = self.ffi_main.new("double[]", self.num)
-        if sheave_routes is None:
+        if sheave_routes is None and not use_checkpoint:
             self.ffi_lib.winch_flex_calc_arrays(self.ptr, *pos[:3], distances, flex)
         else:
-            buffers, routes = self._sheave_snapshot(sheave_routes)
-            if not self.ffi_lib.winch_flex_calc_sheave_arrays(
-                    self.ptr, *pos[:3], routes, self.num, distances, flex):
-                raise ValueError("Invalid sheave state or inactive flex model")
+            routes = self.ffi_main.NULL
+            count = 0
+            if sheave_routes is not None:
+                buffers, routes = self._sheave_snapshot(sheave_routes)
+                count = len(buffers)
+            if not self.ffi_lib.winch_flex_calc_at_state(
+                    self.ptr, *pos[:3], 1 if use_checkpoint else 0,
+                    routes, count, distances, flex):
+                msg = ("Invalid sheave state or pose" if sheave_routes is not None
+                       else "Invalid pose or inactive checkpoint flex model")
+                raise ValueError(msg)
         return ([distances[i] for i in range(self.num)],
                 [flex[i] for i in range(self.num)])
+
+    def prepare_flush(self, trapq, step_gen_time, clear_history_time=0.):
+        if not self.ptr or self.ffi_lib is None or trapq == self.ffi_main.NULL:
+            return
+        self.ffi_lib.winch_flex_prepare_flush(
+            self.ptr, trapq, float(step_gen_time), float(clear_history_time))
+
+    def reset_physics_state(self):
+        if not self.ptr or self.ffi_lib is None:
+            return
+        self.ffi_lib.winch_flex_reset_physics_state(self.ptr)
+
+    def save_checkpoint(self, print_time=0.):
+        if not self.ptr or self.ffi_lib is None:
+            return
+        self.ffi_lib.winch_flex_save_checkpoint(self.ptr, float(print_time))
+
+    def commit_pose(self, pos):
+        if not self.ptr or self.ffi_lib is None:
+            return
+        self.ffi_lib.winch_flex_commit_pose(self.ptr, float(pos[0]), float(pos[1]), float(pos[2]))
+
+    def reconcile_pose(self, pos, from_checkpoint=False):
+        if not self.ptr or self.ffi_lib is None:
+            return
+        self.ffi_lib.winch_flex_reconcile_pose(
+            self.ptr, float(pos[0]), float(pos[1]), float(pos[2]),
+            1 if from_checkpoint else 0)
+
+    def reconcile_motor_positions(self, motor_pos, pose_hint, from_checkpoint=False):
+        if not self.ptr or self.ffi_lib is None or not self.num:
+            return
+        if len(motor_pos) != self.num:
+            raise ValueError(f"Expected {self.num} motor positions, got {len(motor_pos)}")
+        mp = self.ffi_main.new("double[]", [float(v) for v in motor_pos])
+        self.ffi_lib.winch_flex_reconcile_motor_positions(
+            self.ptr, mp, float(pose_hint[0]), float(pose_hint[1]), float(pose_hint[2]),
+            1 if from_checkpoint else 0)
+
+    def discard_after(self, print_time):
+        if not self.ptr or self.ffi_lib is None:
+            return
+        self.ffi_lib.winch_flex_discard_after(self.ptr, float(print_time))
+
+    def get_spool_summary(self, axis, use_checkpoint=False):
+        if not self.ptr or self.ffi_lib is None:
+            return (0., 0., 0)
+        enc_out = self.ffi_main.new("double[1]")
+        rest_out = self.ffi_main.new("double[1]")
+        cnt_out = self.ffi_main.new("int[1]")
+        self.ffi_lib.winch_flex_get_spool_summary(
+            self.ptr, int(axis), 1 if use_checkpoint else 0,
+            enc_out, rest_out, cnt_out)
+        return (float(enc_out[0]), float(rest_out[0]), int(cnt_out[0]))
 
 
 def _parse_m569_address(raw_value):
@@ -211,6 +272,8 @@ class WinchKinematics:
     def __init__(self, toolhead, config):
         self.printer = config.get_printer()
         self.toolhead = toolhead
+        self._homing_in_progress = False
+        self._last_forward = None
         # Setup steppers at each anchor
         self.steppers = []
         self.anchors = []
@@ -269,15 +332,70 @@ class WinchKinematics:
         acoords = list(zip(*self.anchors))
         self.axes_min = toolhead.Coord([min(a) for a in acoords])
         self.axes_max = toolhead.Coord([max(a) for a in acoords])
-        self.set_position([0., 0., 0.], "")
+        self.set_position([0., 0., 0.], "xyz")
+        # Register timeline flush callback and homing/shutdown hooks
+        self.motion_queuing = self.printer.lookup_object('motion_queuing', None)
+        if self.motion_queuing is not None and hasattr(self.motion_queuing, 'register_flush_callback'):
+            self.motion_queuing.register_flush_callback(self._on_flush, can_add_trapq=False)
+        if hasattr(self.printer, 'register_event_handler'):
+            self.printer.register_event_handler("homing:homing_move_begin", self._on_homing_move_begin)
+            self.printer.register_event_handler("homing:homing_move_end", self._on_homing_move_end)
+            self.printer.register_event_handler("klippy:shutdown", self._on_shutdown)
         # Halley/LM hybrid parameters for the forward transform (3T only)
         self._halley_eta = 1e-3
         self._halley_tol = 1e-3
         self._halley_max_iters = 30
         self._halley_hybrid_iters = 3
+    def _on_flush(self, flush_time, step_gen_time):
+        th = getattr(self, 'toolhead', None)
+        if th is None:
+            return
+        trapq = th.get_trapq()
+        mq = getattr(self, 'motion_queuing', None)
+        if mq is not None and not getattr(mq, 'can_pause', True):
+            kin_delay = float(getattr(mq, 'kin_flush_delay', 0.001) or 0.001)
+            clear_t = max(0., float(step_gen_time) - kin_delay - 30.0)
+        else:
+            clear_t = float(getattr(mq, 'clear_history_time', 0.) or 0.)
+        self.flex_helper.prepare_flush(trapq, step_gen_time, clear_t)
+    def _on_homing_move_begin(self, homing_state):
+        th = getattr(self, 'toolhead', None)
+        t = 0.
+        if th is not None:
+            if hasattr(th, 'flush_step_generation'):
+                th.flush_step_generation()
+            if hasattr(th, 'get_last_move_time'):
+                val = th.get_last_move_time()
+                if isinstance(val, (int, float)):
+                    t = float(val)
+        self.flex_helper.save_checkpoint(t)
+        self._homing_in_progress = True
+    def _on_homing_move_end(self, homing_state):
+        self._homing_in_progress = False
+        th = getattr(self, 'toolhead', None)
+        t = 0.
+        if th is not None and hasattr(th, 'get_last_move_time'):
+            val = th.get_last_move_time()
+            if isinstance(val, (int, float)):
+                t = float(val)
+        self.flex_helper.save_checkpoint(t)
+    def _on_shutdown(self):
+        self._homing_in_progress = False
+        printer = getattr(self, 'printer', None)
+        if printer is None or not hasattr(printer, 'lookup_object'):
+            return
+        mcu = printer.lookup_object('mcu', None)
+        if mcu is None or not hasattr(mcu, 'estimated_print_time'):
+            return
+        try:
+            reactor = printer.get_reactor()
+            est = float(mcu.estimated_print_time(reactor.monotonic()))
+        except Exception:
+            return
+        self.flex_helper.discard_after(est)
     def get_steppers(self):
         return list(self.steppers)
-    def calc_position(self, stepper_positions, sheave_routes=None):
+    def calc_position(self, stepper_positions, sheave_routes=None, use_checkpoint=None):
         flex_ptr = self.flex_helper.get_ptr()
         ffi_main, ffi_lib = self.flex_helper.ffi_main, self.flex_helper.ffi_lib
         if not flex_ptr or ffi_main is None or ffi_lib is None:
@@ -297,18 +415,42 @@ class WinchKinematics:
         if sheave_routes is not None:
             buffers, routes = self.flex_helper._sheave_snapshot(sheave_routes)
             count = len(buffers)
-        ok = ffi_lib.winch_forward_solve_at_sheave_state(
+        if use_checkpoint is None:
+            use_checkpoint = bool(getattr(self, '_homing_in_progress', False))
+        ok = ffi_lib.winch_forward_solve_at_state(
             flex_ptr, motor_c, guess_c,
             self._halley_eta, self._halley_tol,
             self._halley_hybrid_iters, self._halley_max_iters,
-            out_pos, out_cost, out_iters, routes, count)
+            out_pos, out_cost, out_iters, routes, count,
+            1 if use_checkpoint else 0)
         if not ok:
             return [None, None, None]
         result = [out_pos[0], out_pos[1], out_pos[2]]
-        if sheave_routes is None:
+        if sheave_routes is None and not use_checkpoint:
             self._last_forward = result
         return result
     def set_position(self, newpos, homing_axes):
+        homing_set = set(homing_axes)
+        full_home = ({'x', 'y', 'z'} <= homing_set) or ({0, 1, 2} <= homing_set)
+        if full_home:
+            self._homing_in_progress = False
+            self.flex_helper.reset_physics_state()
+            if len(newpos) >= 3 and any(abs(float(c)) > 1e-12 for c in newpos[:3]):
+                self.flex_helper.reconcile_pose(newpos, from_checkpoint=False)
+        elif getattr(self, '_homing_in_progress', False):
+            self.flex_helper.reconcile_pose(newpos, from_checkpoint=True)
+            th = getattr(self, 'toolhead', None)
+            t = 0.
+            if th is not None and hasattr(th, 'get_last_move_time'):
+                val = th.get_last_move_time()
+                if isinstance(val, (int, float)):
+                    t = float(val)
+            self.flex_helper.save_checkpoint(t)
+        else:
+            th = getattr(self, 'toolhead', None)
+            pt = getattr(th, 'print_time', None)
+            if isinstance(pt, (int, float)):
+                self.flex_helper.discard_after(pt)
         for s in self.steppers:
             s.set_position(newpos)
         if len(newpos) >= 3:
@@ -317,7 +459,10 @@ class WinchKinematics:
         # XXX - homing not implemented
         pass
     def home(self, homing_state):
-        # XXX - homing not implemented
+        if hasattr(self.toolhead, 'flush_step_generation'):
+            self.toolhead.flush_step_generation()
+        self.flex_helper.reset_physics_state()
+        self._homing_in_progress = False
         homing_state.set_axes([0, 1, 2])
         homing_state.set_homed_position([0., 0., 0.])
     def check_move(self, move):
@@ -387,6 +532,14 @@ class WinchKinematics:
                 self.flex_helper.set_active(current_state)
                 self.set_position(current_pos, "")
                 raise gcmd.error(f"Failed to apply flex transition: {exc}")
+            if actual:
+                delta_map = dict(adjustments)
+                executed = [
+                    prev + delta_map.get(s.get_name(), 0.)
+                    for prev, s in zip(previous_motor_positions, self.steppers)
+                ]
+                self.flex_helper.reconcile_motor_positions(
+                    executed, current_pos, from_checkpoint=False)
             self.set_position(current_pos, "")
             if adjustments:
                 deltas = ", ".join(

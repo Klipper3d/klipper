@@ -129,6 +129,19 @@ struct input_shaper {
     struct shaper_pulses sp[3];
 };
 
+static inline double
+shaper_forward_orig(struct input_shaper *is, struct move *m, double move_time)
+{
+    is->m.node.next = m->node.next;
+    is->m.print_time = (m->node.next != NULL)
+        ? (m->print_time + move_time - DUMMY_T)
+        : 0.;
+    double res = is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
+    is->m.node.next = NULL;
+    is->m.print_time = 0.;
+    return res;
+}
+
 // Optimized calc_position when only x axis is needed
 static double
 shaper_x_calc_position(struct stepper_kinematics *sk, struct move *m
@@ -139,7 +152,7 @@ shaper_x_calc_position(struct stepper_kinematics *sk, struct move *m
     if (!sx->num_pulses)
         return is->orig_sk->calc_position_cb(is->orig_sk, m, move_time);
     is->m.start_pos.x = calc_position(m, 'x', move_time, sx);
-    return is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
+    return shaper_forward_orig(is, m, move_time);
 }
 
 // Optimized calc_position when only y axis is needed
@@ -152,7 +165,7 @@ shaper_y_calc_position(struct stepper_kinematics *sk, struct move *m
     if (!sy->num_pulses)
         return is->orig_sk->calc_position_cb(is->orig_sk, m, move_time);
     is->m.start_pos.y = calc_position(m, 'y', move_time, sy);
-    return is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
+    return shaper_forward_orig(is, m, move_time);
 }
 
 // Optimized calc_position when only z axis is needed
@@ -165,7 +178,7 @@ shaper_z_calc_position(struct stepper_kinematics *sk, struct move *m
     if (!sz->num_pulses)
         return is->orig_sk->calc_position_cb(is->orig_sk, m, move_time);
     is->m.start_pos.z = calc_position(m, 'z', move_time, sz);
-    return is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
+    return shaper_forward_orig(is, m, move_time);
 }
 
 // General calc_position for all x, y, and z axes
@@ -183,7 +196,7 @@ shaper_xyz_calc_position(struct stepper_kinematics *sk, struct move *m
         is->m.start_pos.y = calc_position(m, 'y', move_time, &is->sp[1]);
     if (is->sp[2].num_pulses)
         is->m.start_pos.z = calc_position(m, 'z', move_time, &is->sp[2]);
-    return is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
+    return shaper_forward_orig(is, m, move_time);
 }
 
 // A callback that forwards post_cb call to the original kinematics

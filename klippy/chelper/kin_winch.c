@@ -9,6 +9,7 @@
 #include "swivel_pulley.h"
 #include "line_transforms.h"
 #include "sheave_route.h"
+#include <limits.h> // INT_MAX
 #include <math.h>   // sqrt, fabs, fmax, fmin
 #include <stddef.h> // offsetof
 #include <stdlib.h> // malloc
@@ -23,6 +24,8 @@
 #endif
 
 #define WINCH_MAX_ANCHORS 26
+#define HP_PHYSICS_MAX_AXES WINCH_MAX_ANCHORS
+#include "physics_state.h"
 // Three force rows, plus three moment rows when attachments are configured
 #define WINCH_MAX_ROWS 6
 #define EPSILON 1e-9
@@ -79,6 +82,21 @@ struct winch_flex {
     double home_tension[WINCH_MAX_ANCHORS];
     // Stretch present at the origin because of home_tension
     double home_flex[WINCH_MAX_ANCHORS];
+    // Initial spool (1 - rho) at encoder zero (M666 T / (U * N))
+    double omr_init[WINCH_MAX_ANCHORS];
+    // History-dependent physics state, homing checkpoint, and immutable flush timeline
+    hp_physics_state physics_state;
+    hp_physics_state checkpoint_state;
+    hp_physics_state timeline_base_state;
+    double checkpoint_time;
+    double timeline_horizon;
+    int has_timeline_base;
+    int has_timeline_horizon;
+    double *timeline_times;
+    hp_spool_axis_state *timeline_spools;
+    int timeline_count;
+    int timeline_cap;
+    uint32_t physics_generation;
 };
 
 struct winch_stepper {
@@ -557,9 +575,40 @@ compute_static_forces(struct winch_flex *wf, const struct coord *pos,
     return 0;
 }
 
+static int
+is_spool_history_configured(const struct winch_flex *wf)
+{
+    return wf && (wf->spring_constant > 0.)
+        && (wf->spool_flattening > 0. || wf->strained_spool_storage != 0);
+}
+
+static int
+is_spool_history_active(const struct winch_flex *wf)
+{
+    return is_spool_history_configured(wf) && wf->enabled;
+}
+
+static double
+axis_omr(const struct winch_flex *wf, int idx, double tension_n, int is_strand)
+{
+    if (!is_spool_history_configured(wf) || idx < 0 || idx >= wf->num_anchors)
+        return 0.;
+    if (is_strand)
+        return hp_spool_one_minus_rho_strand(
+            tension_n, wf->spool_radius[idx], wf->spool_flattening,
+            wf->strained_spool_storage, wf->spring_constant);
+    return hp_spool_axis_omr(
+        tension_n, (double)wf->mechanical_advantage[idx],
+        (double)wf->lines_per_axis[idx], wf->spool_radius[idx],
+        wf->spool_flattening, wf->strained_spool_storage, wf->spring_constant);
+}
+
 static void
-evaluate_payout(struct winch_flex *wf, double x, double y, double z,
-             double *distances, double *flex, const hp_sheave_route *routes)
+evaluate_payout_with_state(struct winch_flex *wf, double x, double y, double z,
+                           double *distances, double *flex,
+                           const hp_sheave_route *routes,
+                           const hp_physics_state *state,
+                           double *rest_out, double *omr_out)
 {
     int num = wf->num_anchors;
     struct coord pos;
@@ -570,18 +619,29 @@ evaluate_payout(struct winch_flex *wf, double x, double y, double z,
         struct coord exit;
         distances[i] = line_length(wf, i, &pos, &exit);
     }
+    const hp_physics_state *st = state ? state : &wf->physics_state;
     if (!wf->enabled) {
-        for (int i = 0; i < num; ++i)
+        for (int i = 0; i < num; ++i) {
             flex[i] = 0.;
+            if (rest_out)
+                rest_out[i] = hp_relative_payout(distances[i], wf->distances_origin[i], 0.);
+            if (omr_out)
+                omr_out[i] = st->spool[i].omr_init;
+        }
         return;
     }
     double forces[WINCH_MAX_ANCHORS];
     memset(forces, 0, sizeof(forces));
     compute_static_forces(wf, &pos, forces, wf->flex_compensation_algorithm);
+    int spool_active = is_spool_history_active(wf);
     for (int i = 0; i < num; ++i) {
         // Without a spring constant there is no stretch to compensate
         if (!(wf->spring_constant > 0.)) {
             flex[i] = 0.;
+            if (rest_out)
+                rest_out[i] = hp_relative_payout(distances[i], wf->distances_origin[i], 0.);
+            if (omr_out)
+                omr_out[i] = st->spool[i].omr_init;
             continue;
         }
         double spring_length = distances[i]*wf->mechanical_advantage[i] + wf->guy_wires[i];
@@ -592,26 +652,69 @@ evaluate_payout(struct winch_flex *wf, double x, double y, double z,
         if (ma <= 0.)
             ma = 1.;
         // Convert per-line stretch to effector distance; steps/mm includes MA.
-        flex[i] = wf->home_flex[i] - hp_span_extension(
+        double flex_span = wf->home_flex[i] - hp_span_extension(
             forces[i], spring_k, ma, wf->lines_per_axis[i]);
-        // The drum stores rope at the strain and flattened radius it was
-        // wound with, so a motor-side millimetre carries less rest length.
-        // Assume the rope was wound at the current tension.
         double tension = forces[i] / (ma * wf->lines_per_axis[i]);
         if (routes && routes[i].count) {
             hp_sheave_route r = routes[i];
             double proximal = hp_proximal_tension(forces[i] / wf->lines_per_axis[i],
                 r.carrying_before, r.contacts, r.count);
-            flex[i] -= (proximal - tension) * wf->guy_wires[i] / (wf->spring_constant * ma);
+            flex_span -= (proximal - tension) * wf->guy_wires[i] / (wf->spring_constant * ma);
             tension = proximal;
         }
-        double strain = wf->strained_spool_storage && wf->spring_constant > 0.
-            ? tension / wf->spring_constant : 0.;
-        double sink = wf->spool_radius_sq[i] > 0.
-            ? fmin(wf->spool_flattening * tension / wf->spool_radius_sq[i], .5)
-            : 0.;
-        double rest_payout = hp_relative_payout(distances[i], wf->distances_origin[i], flex[i]);
-        flex[i] += hp_storage_correction(rest_payout, strain, sink);
+        double rest_payout = hp_relative_payout(distances[i], wf->distances_origin[i], flex_span);
+        double omr_now = axis_omr(wf, i, tension, 1);
+        if (rest_out)
+            rest_out[i] = rest_payout;
+        if (omr_out)
+            omr_out[i] = omr_now;
+        if (spool_active) {
+            double enc_payout = hp_spool_preview_enc(&st->spool[i], rest_payout, omr_now);
+            flex[i] = isfinite(enc_payout)
+                ? (flex_span + (enc_payout - rest_payout)) : flex_span;
+        } else {
+            flex[i] = flex_span;
+        }
+    }
+}
+
+static void
+evaluate_single_axis_with_spool(struct winch_flex *wf, int axis,
+                                double x, double y, double z,
+                                const hp_spool_axis_state *spool_axis,
+                                double *distance_out, double *flex_out)
+{
+    struct coord pos;
+    pos.x = x;
+    pos.y = y;
+    pos.z = z;
+    struct coord exit;
+    double d_axis = line_length(wf, axis, &pos, &exit);
+    *distance_out = d_axis;
+    if (!wf->enabled || !(wf->spring_constant > 0.)) {
+        *flex_out = 0.;
+        return;
+    }
+    double forces[WINCH_MAX_ANCHORS];
+    memset(forces, 0, sizeof(forces));
+    compute_static_forces(wf, &pos, forces, wf->flex_compensation_algorithm);
+    double ma = wf->mechanical_advantage[axis];
+    if (ma <= 0.)
+        ma = 1.;
+    double spring_length = d_axis * ma + wf->guy_wires[axis];
+    if (spring_length < EPSILON)
+        spring_length = EPSILON;
+    double spring_k = wf->spring_constant / spring_length;
+    double flex_span = wf->home_flex[axis] - hp_span_extension(
+        forces[axis], spring_k, ma, wf->lines_per_axis[axis]);
+    if (is_spool_history_active(wf) && spool_axis) {
+        double rest_payout = hp_relative_payout(d_axis, wf->distances_origin[axis], flex_span);
+        double omr_now = axis_omr(wf, axis, forces[axis], 0);
+        double enc_payout = hp_spool_preview_enc(spool_axis, rest_payout, omr_now);
+        *flex_out = isfinite(enc_payout)
+            ? (flex_span + (enc_payout - rest_payout)) : flex_span;
+    } else {
+        *flex_out = flex_span;
     }
 }
 
@@ -619,7 +722,7 @@ static void
 routed_lengths_and_payout_corrections(struct winch_flex *wf, double x, double y, double z,
                                       double *distances, double *flex)
 {
-    evaluate_payout(wf, x, y, z, distances, flex, NULL);
+    evaluate_payout_with_state(wf, x, y, z, distances, flex, NULL, &wf->physics_state, NULL, NULL);
 }
 
 static int
@@ -640,9 +743,28 @@ winch_flex_calc_sheave_arrays(struct winch_flex *wf, double x, double y, double 
 {
     if (!distances || !flex || !isfinite(x) || !isfinite(y) || !isfinite(z)
         || !valid_sheave_state(wf, routes, count)) return 0;
-    evaluate_payout(wf, x, y, z, distances, flex, routes);
+    evaluate_payout_with_state(wf, x, y, z, distances, flex, routes, &wf->physics_state, NULL, NULL);
     for (size_t i = 0; i < count; ++i)
         if (!isfinite(distances[i]) || !isfinite(flex[i])) return 0;
+    return 1;
+}
+
+int __visible
+winch_flex_calc_at_state(struct winch_flex *wf, double x, double y, double z,
+                         int use_checkpoint, const hp_sheave_route *routes, size_t count,
+                         double *distances, double *flex)
+{
+    if (!wf || wf->num_anchors <= 0 || !distances || !flex
+        || !isfinite(x) || !isfinite(y) || !isfinite(z))
+        return 0;
+    if ((routes || count) && !valid_sheave_state(wf, routes, count))
+        return 0;
+    const hp_physics_state *st = use_checkpoint ? &wf->checkpoint_state : &wf->physics_state;
+    evaluate_payout_with_state(wf, x, y, z, distances, flex,
+                               (routes && count) ? routes : NULL, st, NULL, NULL);
+    for (int i = 0; i < wf->num_anchors; ++i)
+        if (!isfinite(distances[i]) || !isfinite(flex[i]))
+            return 0;
     return 1;
 }
 
@@ -692,7 +814,8 @@ vec_norm3(const double v[3])
 static double
 residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
                           const struct coord *pos, double *residuals,
-                          double *jac, double *hess, const hp_sheave_route *routes)
+                          double *jac, double *hess, const hp_sheave_route *routes,
+                          const hp_physics_state *state)
 {
     const double impact_step = 1e-3;
     double base_flex[WINCH_MAX_ANCHORS];
@@ -704,7 +827,7 @@ residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
 
     if (wf && wf->enabled) {
         double distances[WINCH_MAX_ANCHORS];
-        evaluate_payout(wf, pos->x, pos->y, pos->z, distances, base_flex, routes);
+        evaluate_payout_with_state(wf, pos->x, pos->y, pos->z, distances, base_flex, routes, state, NULL, NULL);
         for (int axis = 0; axis < 3; ++axis) {
             struct coord shifted = *pos;
             if (axis == 0)
@@ -713,16 +836,16 @@ residuals_and_derivatives(struct winch_flex *wf, const double *line_pos, int N,
                 shifted.y += impact_step;
             else
                 shifted.z += impact_step;
-            evaluate_payout(wf, shifted.x, shifted.y, shifted.z,
-                         distances, impact_plus[axis], routes);
+            evaluate_payout_with_state(wf, shifted.x, shifted.y, shifted.z,
+                         distances, impact_plus[axis], routes, state, NULL, NULL);
             if (axis == 0)
                 shifted.x = pos->x - impact_step;
             else if (axis == 1)
                 shifted.y = pos->y - impact_step;
             else
                 shifted.z = pos->z - impact_step;
-            evaluate_payout(wf, shifted.x, shifted.y, shifted.z,
-                         distances, impact_minus[axis], routes);
+            evaluate_payout_with_state(wf, shifted.x, shifted.y, shifted.z,
+                         distances, impact_minus[axis], routes, state, NULL, NULL);
         }
     }
 
@@ -828,7 +951,8 @@ static int
 solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
                     struct coord *pos, double eta, double tol,
                     int halley_iters, int max_iters,
-                    double *cost_out, int *iters_out, const hp_sheave_route *routes)
+                    double *cost_out, int *iters_out, const hp_sheave_route *routes,
+                    const hp_physics_state *state)
 {
     int iter_count = 0;
     int converged = 0;
@@ -848,11 +972,11 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
     int candidate_count=hp_range_candidates(anchors,ranges,N,candidates,normal,&planar);
     double initial[3]={pos->x,pos->y,pos->z};
     cost=hp_forward_allowed(anchors,N,wf->anchor_mode,normal,planar,initial)
-        ? residuals_and_derivatives(wf,line_pos,N,pos,residuals,jac,NULL, routes) : INFINITY;
+        ? residuals_and_derivatives(wf,line_pos,N,pos,residuals,jac,NULL, routes, state) : INFINITY;
     for (int i=0;i<candidate_count;++i) {
         if (!hp_forward_allowed(anchors,N,wf->anchor_mode,normal,planar,candidates[i])) continue;
         struct coord trial={candidates[i][0],candidates[i][1],candidates[i][2]};
-        double trial_cost=residuals_and_derivatives(wf,line_pos,N,&trial,residuals,jac,NULL, routes);
+        double trial_cost=residuals_and_derivatives(wf,line_pos,N,&trial,residuals,jac,NULL, routes, state);
         if (trial_cost<cost) { cost=trial_cost;*pos=trial; }
     }
     if (!candidate_count || !isfinite(cost)) {
@@ -863,7 +987,7 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
 
     for (int iter = 0; iter < hi_limit; ++iter) {
         cost = residuals_and_derivatives(wf, line_pos, N, pos,
-                                         residuals, jac, hess, routes);
+                                         residuals, jac, hess, routes, state);
         double JTJ[3][3], grad[3];
         accumulate_normals(jac, residuals, N, JTJ, grad);
         JTJ[0][0] += eta;
@@ -913,7 +1037,7 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
 
     for (int iter = halley_iters; iter < max_iters && !converged; ++iter) {
         cost = residuals_and_derivatives(wf, line_pos, N, pos,
-                                         residuals, jac, NULL, routes);
+                                         residuals, jac, NULL, routes, state);
         double JTJ[3][3], grad[3];
         accumulate_normals(jac, residuals, N, JTJ, grad);
         JTJ[0][0] += eta;
@@ -939,7 +1063,7 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
     double residuals_final[WINCH_MAX_ANCHORS];
     double jac_tmp[WINCH_MAX_ANCHORS * 3];
     cost = residuals_and_derivatives(wf, line_pos, N, pos,
-                                     residuals_final, jac_tmp, NULL, routes);
+                                     residuals_final, jac_tmp, NULL, routes, state);
     if (iters_out)
         *iters_out = iter_count;
     if (cost_out)
@@ -950,11 +1074,12 @@ solve_hybrid_halley(struct winch_flex *wf, const double *line_pos, int N,
 }
 
 int __visible
-winch_forward_solve_at_sheave_state(struct winch_flex *wf, const double *motor_pos,
+winch_forward_solve_at_state(struct winch_flex *wf, const double *motor_pos,
                     const double *initial_guess, double eta, double tol,
                     int halley_iters, int max_iters,
                     double *out_pos, double *out_cost, int *out_iters,
-                    const hp_sheave_route *routes, size_t count)
+                    const hp_sheave_route *routes, size_t count,
+                    int use_checkpoint)
 {
     if (!wf || !motor_pos || !out_pos)
         return 0;
@@ -977,8 +1102,9 @@ winch_forward_solve_at_sheave_state(struct winch_flex *wf, const double *motor_p
 
     double cost = 0.;
     int iters = 0;
+    const hp_physics_state *st = use_checkpoint ? &wf->checkpoint_state : &wf->physics_state;
     int ok = solve_hybrid_halley(wf, line_pos, N, &pos, eta, tol,
-                                 halley_iters, max_iters, &cost, &iters, routes);
+                                 halley_iters, max_iters, &cost, &iters, routes, st);
     out_pos[0] = pos.x;
     out_pos[1] = pos.y;
     out_pos[2] = pos.z;
@@ -993,6 +1119,17 @@ winch_forward_solve_at_sheave_state(struct winch_flex *wf, const double *motor_p
 }
 
 int __visible
+winch_forward_solve_at_sheave_state(struct winch_flex *wf, const double *motor_pos,
+                    const double *initial_guess, double eta, double tol,
+                    int halley_iters, int max_iters,
+                    double *out_pos, double *out_cost, int *out_iters,
+                    const hp_sheave_route *routes, size_t count)
+{
+    return winch_forward_solve_at_state(wf, motor_pos, initial_guess, eta, tol,
+            halley_iters, max_iters, out_pos, out_cost, out_iters, routes, count, 0);
+}
+
+int __visible
 winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
                     const double *initial_guess, double eta, double tol,
                     int halley_iters, int max_iters,
@@ -1002,21 +1139,38 @@ winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
             halley_iters, max_iters, out_pos, out_cost, out_iters, NULL, 0);
 }
 
+static const hp_spool_axis_state *
+lookup_timeline_spool(const struct winch_flex *wf, int axis, double t)
+{
+    if (!wf || axis < 0 || axis >= wf->num_anchors)
+        return NULL;
+    if (wf->timeline_count <= 0 || !wf->timeline_times || !wf->timeline_spools)
+        return &wf->physics_state.spool[axis];
+    if (t < wf->timeline_times[0] && wf->has_timeline_base)
+        return &wf->timeline_base_state.spool[axis];
+    int lo = 0, hi = wf->timeline_count - 1;
+    while (lo < hi) {
+        int mid = lo + ((hi - lo + 1) >> 1);
+        if (wf->timeline_times[mid] <= t)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    return &wf->timeline_spools[(size_t)lo * (size_t)wf->num_anchors + (size_t)axis];
+}
+
 static double
 calc_position_common(struct winch_stepper *ws, struct move *m, double move_time)
 {
-    struct coord pos = move_get_coord(m, move_time), exit;
+    struct coord pos = move_get_coord(m, move_time);
     struct winch_flex *wf = ws->wf;
     int i = ws->index;
-    double routed_length, correction = 0.;
-    if (wf->enabled) {
-        double distances[WINCH_MAX_ANCHORS], flex[WINCH_MAX_ANCHORS];
-        routed_lengths_and_payout_corrections(wf, pos.x, pos.y, pos.z, distances, flex);
-        routed_length = distances[i];
-        correction = flex[i];
-    } else {
-        routed_length = line_length(wf, i, &pos, &exit);
-    }
+    const hp_spool_axis_state *sp = (m->node.next != NULL)
+        ? lookup_timeline_spool(wf, i, m->print_time + move_time)
+        : &wf->physics_state.spool[i];
+    double routed_length = 0., correction = 0.;
+    evaluate_single_axis_with_spool(wf, i, pos.x, pos.y, pos.z, sp,
+                                    &routed_length, &correction);
     double payout = hp_relative_payout(routed_length, wf->distances_origin[i], correction);
     return relative_payout_to_motor_position(wf, i, payout);
 }
@@ -1042,7 +1196,40 @@ winch_flex_alloc(void)
 void __visible
 winch_flex_free(struct winch_flex *wf)
 {
+    if (!wf)
+        return;
+    free(wf->timeline_times);
+    free(wf->timeline_spools);
     free(wf);
+}
+
+static void
+compute_omr_init_all(struct winch_flex *wf)
+{
+    for (int i = 0; i < wf->num_anchors; ++i) {
+        double omr0 = axis_omr(wf, i, wf->home_tension[i], 0);
+        wf->omr_init[i] = isfinite(omr0) ? omr0 : 0.;
+    }
+}
+
+static void
+init_home_physics_states(struct winch_flex *wf)
+{
+    if (!wf || wf->num_anchors <= 0)
+        return;
+    compute_omr_init_all(wf);
+    uint32_t flags = is_spool_history_active(wf)
+        ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
+    ++wf->physics_generation;
+    hp_physics_state_init_home(&wf->physics_state, (uint16_t)wf->num_anchors,
+                               flags, wf->omr_init, wf->physics_generation);
+    wf->checkpoint_state = wf->physics_state;
+    wf->timeline_base_state = wf->physics_state;
+    wf->has_timeline_base = 1;
+    wf->timeline_count = 0;
+    wf->has_timeline_horizon = 0;
+    wf->timeline_horizon = 0.;
+    wf->checkpoint_time = 0.;
 }
 
 static void
@@ -1061,6 +1248,271 @@ recalc_origin(struct winch_flex *wf)
         wf->home_flex[i] = spring_k > 0.
             ? hp_span_extension(wf->home_tension[i], spring_k, ma, wf->lines_per_axis[i]) : 0.;
     }
+    init_home_physics_states(wf);
+}
+
+static int
+append_timeline_knot(struct winch_flex *wf, double t)
+{
+    int n = wf->num_anchors;
+    if (n <= 0 || !isfinite(t))
+        return 0;
+    if (wf->timeline_count >= wf->timeline_cap) {
+        if (wf->timeline_cap > INT_MAX / 2)
+            return 0;
+        int new_cap = wf->timeline_cap > 0 ? wf->timeline_cap * 2 : 64;
+        if ((size_t)new_cap > SIZE_MAX / ((size_t)n * sizeof(hp_spool_axis_state)))
+            return 0;
+        double *new_times = realloc(wf->timeline_times, (size_t)new_cap * sizeof(double));
+        if (!new_times)
+            return 0;
+        wf->timeline_times = new_times;
+        hp_spool_axis_state *new_spools = realloc(
+            wf->timeline_spools, (size_t)new_cap * (size_t)n * sizeof(hp_spool_axis_state));
+        if (!new_spools)
+            return 0;
+        wf->timeline_spools = new_spools;
+        wf->timeline_cap = new_cap;
+    }
+    wf->timeline_times[wf->timeline_count] = t;
+    memcpy(&wf->timeline_spools[(size_t)wf->timeline_count * (size_t)n],
+           wf->physics_state.spool, (size_t)n * sizeof(hp_spool_axis_state));
+    wf->timeline_count++;
+    return 1;
+}
+
+static void
+commit_pose_on_state(struct winch_flex *wf, hp_physics_state *st,
+                     double x, double y, double z)
+{
+    if (!wf || !st || !isfinite(x) || !isfinite(y) || !isfinite(z))
+        return;
+    int n = wf->num_anchors;
+    double distances[WINCH_MAX_ANCHORS], flex[WINCH_MAX_ANCHORS];
+    double rest[WINCH_MAX_ANCHORS], omr[WINCH_MAX_ANCHORS];
+    evaluate_payout_with_state(wf, x, y, z, distances, flex, NULL, st, rest, omr);
+    if (!is_spool_history_active(wf)) {
+        for (int i = 0; i < n; ++i) {
+            if (!isfinite(rest[i]))
+                continue;
+            if (fabs(rest[i] - st->spool[i].rest_mm) > 0.0)
+                st->spool[i].count = 0u;
+            st->spool[i].rest_mm = rest[i];
+            st->spool[i].enc_mm = rest[i];
+        }
+        return;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (isfinite(rest[i]) && isfinite(omr[i]))
+            (void)hp_spool_commit_rest(&st->spool[i], rest[i], omr[i]);
+    }
+}
+
+void __visible
+winch_flex_prepare_flush(struct winch_flex *wf, struct trapq *tq,
+                         double step_gen_time, double clear_history_time)
+{
+    if (!wf || !tq || wf->num_anchors <= 0 || !isfinite(step_gen_time))
+        return;
+    int n = wf->num_anchors;
+
+    double clean_clear = isfinite(clear_history_time) ? clear_history_time : 0.0;
+    double prune_before = fmin(clean_clear, step_gen_time - 1.0);
+    if (wf->timeline_count > 64 && wf->timeline_times && wf->timeline_spools) {
+        int keep_from = 0;
+        while (keep_from + 1 < wf->timeline_count && wf->timeline_times[keep_from] < prune_before)
+            ++keep_from;
+        if (keep_from >= 64) {
+            int base_idx = keep_from - 1;
+            memcpy(wf->timeline_base_state.spool,
+                   &wf->timeline_spools[(size_t)base_idx * (size_t)n],
+                   (size_t)n * sizeof(hp_spool_axis_state));
+            wf->has_timeline_base = 1;
+            int rem = wf->timeline_count - keep_from;
+            memmove(wf->timeline_times, wf->timeline_times + keep_from,
+                    (size_t)rem * sizeof(double));
+            memmove(wf->timeline_spools,
+                    &wf->timeline_spools[(size_t)keep_from * (size_t)n],
+                    (size_t)rem * (size_t)n * sizeof(hp_spool_axis_state));
+            wf->timeline_count = rem;
+        }
+    }
+
+    struct move *head_sentinel = list_first_entry(&tq->moves, struct move, node);
+    struct move *tail_sentinel = list_last_entry(&tq->moves, struct move, node);
+    for (struct move *m = list_next_entry(head_sentinel, node);
+         m != tail_sentinel; m = list_next_entry(m, node)) {
+        if (m->print_time >= step_gen_time)
+            break;
+        double move_end = m->print_time + m->move_t;
+        double t_a = wf->has_timeline_horizon
+            ? fmax(m->print_time, wf->timeline_horizon)
+            : m->print_time;
+        double t_b = fmin(move_end, step_gen_time);
+        if (t_b <= t_a)
+            continue;
+        if (wf->timeline_count == 0 && !wf->has_timeline_horizon) {
+            wf->timeline_base_state = wf->physics_state;
+            wf->has_timeline_base = 1;
+            if (!append_timeline_knot(wf, t_a))
+                return;
+        }
+        if (m->start_v != 0. || m->half_accel != 0.) {
+            struct coord p0 = move_get_coord(m, t_a - m->print_time);
+            struct coord p1 = move_get_coord(m, t_b - m->print_time);
+            double dist = hypot3(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+            double raw_steps = dist > 0. ? ceil(dist / 5.0) : 1.;
+            if (!isfinite(raw_steps) || raw_steps > 4096.)
+                raw_steps = 4096.;
+            int steps = (int)raw_steps;
+            if (steps < 1)
+                steps = 1;
+            double dt = (t_b - t_a) / (double)steps;
+            for (int k = 1; k <= steps; ++k) {
+                double tk = (k == steps) ? t_b : (t_a + dt * (double)k);
+                struct coord pk = move_get_coord(m, tk - m->print_time);
+                commit_pose_on_state(wf, &wf->physics_state, pk.x, pk.y, pk.z);
+                if (!append_timeline_knot(wf, tk))
+                    return;
+            }
+        }
+        if (!wf->has_timeline_horizon || t_b > wf->timeline_horizon) {
+            wf->timeline_horizon = t_b;
+            wf->has_timeline_horizon = 1;
+        }
+    }
+}
+
+void __visible
+winch_flex_reset_physics_state(struct winch_flex *wf)
+{
+    init_home_physics_states(wf);
+}
+
+void __visible
+winch_flex_save_checkpoint(struct winch_flex *wf, double print_time)
+{
+    if (!wf)
+        return;
+    wf->checkpoint_state = wf->physics_state;
+    wf->checkpoint_time = print_time;
+}
+
+void __visible
+winch_flex_commit_pose(struct winch_flex *wf, double x, double y, double z)
+{
+    if (!wf || wf->num_anchors <= 0 || !isfinite(x) || !isfinite(y) || !isfinite(z))
+        return;
+    commit_pose_on_state(wf, &wf->physics_state, x, y, z);
+    wf->timeline_base_state = wf->physics_state;
+    wf->has_timeline_base = 1;
+    wf->timeline_count = 0;
+    wf->has_timeline_horizon = 0;
+    wf->timeline_horizon = 0.;
+}
+
+void __visible
+winch_flex_reconcile_pose(struct winch_flex *wf, double x, double y, double z,
+                          int from_checkpoint)
+{
+    if (!wf || wf->num_anchors <= 0 || !isfinite(x) || !isfinite(y) || !isfinite(z))
+        return;
+    hp_physics_state next = from_checkpoint ? wf->checkpoint_state : wf->physics_state;
+    commit_pose_on_state(wf, &next, x, y, z);
+    wf->physics_state = next;
+    wf->timeline_base_state = next;
+    wf->has_timeline_base = 1;
+    wf->timeline_count = 0;
+    wf->has_timeline_horizon = 0;
+    wf->timeline_horizon = 0.;
+}
+
+void __visible
+winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_pos,
+                                     double x, double y, double z,
+                                     int from_checkpoint)
+{
+    if (!wf || !motor_pos || wf->num_anchors <= 0
+        || !isfinite(x) || !isfinite(y) || !isfinite(z))
+        return;
+    int n = wf->num_anchors;
+    hp_physics_state next = from_checkpoint ? wf->checkpoint_state : wf->physics_state;
+    double distances[WINCH_MAX_ANCHORS], flex[WINCH_MAX_ANCHORS];
+    double rest[WINCH_MAX_ANCHORS], omr[WINCH_MAX_ANCHORS];
+    evaluate_payout_with_state(wf, x, y, z, distances, flex, NULL, &next, rest, omr);
+    for (int i = 0; i < n; ++i) {
+        double enc_mm = motor_position_to_relative_payout(wf, i, motor_pos[i]);
+        if (is_spool_history_active(wf)) {
+            if (isfinite(enc_mm) && isfinite(omr[i]))
+                (void)hp_spool_commit_enc(&next.spool[i], enc_mm, omr[i]);
+        } else if (isfinite(enc_mm)) {
+            if (fabs(enc_mm - next.spool[i].rest_mm) > 0.0)
+                next.spool[i].count = 0u;
+            next.spool[i].enc_mm = enc_mm;
+            next.spool[i].rest_mm = enc_mm;
+        }
+    }
+    wf->physics_state = next;
+    wf->timeline_base_state = next;
+    wf->has_timeline_base = 1;
+    wf->timeline_count = 0;
+    wf->has_timeline_horizon = 0;
+    wf->timeline_horizon = 0.;
+}
+
+void __visible
+winch_flex_discard_after(struct winch_flex *wf, double print_time)
+{
+    if (!wf || wf->num_anchors <= 0 || !isfinite(print_time))
+        return;
+    int n = wf->num_anchors;
+    if (wf->timeline_count > 0 && wf->timeline_times && wf->timeline_spools) {
+        int keep = 0;
+        while (keep < wf->timeline_count && wf->timeline_times[keep] <= print_time)
+            ++keep;
+        if (keep > 0) {
+            memcpy(wf->physics_state.spool,
+                   &wf->timeline_spools[(size_t)(keep - 1) * (size_t)n],
+                   (size_t)n * sizeof(hp_spool_axis_state));
+            wf->timeline_horizon = wf->timeline_times[keep - 1];
+            wf->has_timeline_horizon = 1;
+        } else if (wf->has_timeline_base) {
+            wf->physics_state = wf->timeline_base_state;
+            wf->has_timeline_horizon = 0;
+            wf->timeline_horizon = 0.;
+        }
+        wf->timeline_count = keep;
+    } else if (wf->has_timeline_horizon && print_time < wf->timeline_horizon
+               && wf->has_timeline_base) {
+        wf->physics_state = wf->timeline_base_state;
+        wf->has_timeline_horizon = 0;
+        wf->timeline_horizon = 0.;
+    }
+    hp_physics_state_set_spool_active(
+        &wf->physics_state, is_spool_history_active(wf) ? 1 : 0);
+}
+
+void __visible
+winch_flex_get_spool_summary(const struct winch_flex *wf, int axis,
+                             int use_checkpoint,
+                             double *enc_out, double *rest_out, int *count_out)
+{
+    if (enc_out)
+        *enc_out = 0.;
+    if (rest_out)
+        *rest_out = 0.;
+    if (count_out)
+        *count_out = 0;
+    if (!wf || axis < 0 || axis >= wf->num_anchors)
+        return;
+    const hp_physics_state *st = use_checkpoint ? &wf->checkpoint_state : &wf->physics_state;
+    const hp_spool_axis_state *s = &st->spool[axis];
+    if (enc_out)
+        *enc_out = s->enc_mm;
+    if (rest_out)
+        *rest_out = s->rest_mm;
+    if (count_out)
+        *count_out = (int)s->count;
 }
 
 void __visible
@@ -1117,6 +1569,26 @@ winch_flex_set_spool_params(struct winch_flex *wf, int index,
     wf->k2[index] = k2;
     wf->k0[index] = 0.;
     wf->use_constant_spool_model[index] = 1;
+    double omr0 = axis_omr(wf, index, wf->home_tension[index], 0);
+    wf->omr_init[index] = isfinite(omr0) ? hp_spool_clamp_omr(omr0) : 0.;
+    wf->physics_state.spool[index].omr_init = wf->omr_init[index];
+    wf->physics_state.spool[index].rho_init = 1.0 - wf->omr_init[index];
+    wf->checkpoint_state.spool[index].omr_init = wf->omr_init[index];
+    wf->checkpoint_state.spool[index].rho_init = 1.0 - wf->omr_init[index];
+    if (wf->has_timeline_base) {
+        wf->timeline_base_state.spool[index].omr_init = wf->omr_init[index];
+        wf->timeline_base_state.spool[index].rho_init = 1.0 - wf->omr_init[index];
+    }
+    int active = is_spool_history_active(wf) ? 1 : 0;
+    if (wf->timeline_count == 0
+        && wf->physics_state.spool[index].count == 0u
+        && wf->physics_state.spool[index].enc_mm == 0.
+        && wf->physics_state.spool[index].rest_mm == 0.) {
+        hp_spool_axis_init(&wf->physics_state.spool[index], wf->omr_init[index], active);
+        hp_spool_axis_init(&wf->checkpoint_state.spool[index], wf->omr_init[index], active);
+        if (wf->has_timeline_base)
+            hp_spool_axis_init(&wf->timeline_base_state.spool[index], wf->omr_init[index], active);
+    }
     if (fabs(k2) <= 1e-12 || steps_per_mm <= 0.)
         return;
     double steps_per_unit_times_r = steps_per_mm * r0;
@@ -1149,6 +1621,14 @@ winch_flex_configure(struct winch_flex *wf,
         num_anchors = 0;
     if (num_anchors > WINCH_MAX_ANCHORS)
         num_anchors = WINCH_MAX_ANCHORS;
+    free(wf->timeline_times);
+    free(wf->timeline_spools);
+    wf->timeline_times = NULL;
+    wf->timeline_spools = NULL;
+    wf->timeline_cap = 0;
+    wf->timeline_count = 0;
+    wf->has_timeline_horizon = 0;
+    wf->timeline_horizon = 0.;
     wf->num_anchors = num_anchors;
     wf->buildup_factor = buildup_factor;
     wf->spool_flattening = spool_flattening;
@@ -1240,6 +1720,20 @@ winch_flex_set_enabled(struct winch_flex *wf, int enabled)
     if (!wf)
         return;
     wf->enabled = enabled ? 1 : 0;
+    int active = is_spool_history_active(wf) ? 1 : 0;
+    hp_physics_state_set_spool_active(&wf->physics_state, active);
+    hp_physics_state_set_spool_active(&wf->checkpoint_state, active);
+    if (wf->has_timeline_base)
+        hp_physics_state_set_spool_active(&wf->timeline_base_state, active);
+    if (wf->timeline_spools && wf->timeline_count > 0 && wf->num_anchors > 0) {
+        size_t total = (size_t)wf->timeline_count * (size_t)wf->num_anchors;
+        for (size_t k = 0u; k < total; ++k) {
+            if (active)
+                wf->timeline_spools[k].flags |= (uint16_t)HP_SPOOL_FLAG_ACTIVE;
+            else
+                wf->timeline_spools[k].flags &= (uint16_t)~HP_SPOOL_FLAG_ACTIVE;
+        }
+    }
 }
 
 double __visible
