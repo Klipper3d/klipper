@@ -297,6 +297,93 @@ input_shaper_set_shaper_params(struct stepper_kinematics *sk, char axis
     return status;
 }
 
+// Bounds-checked convolution for timeline integration across shaper pre/post tails
+static inline double
+calc_position_safe(struct trapq *tq, struct move *m, int axis, double move_time,
+                   struct shaper_pulses *sp)
+{
+    struct move *head_sentinel = list_first_entry(&tq->moves, struct move, node);
+    struct move *tail_sentinel = list_last_entry(&tq->moves, struct move, node);
+    double res = 0.;
+    int num_pulses = sp->num_pulses;
+    struct move *prev = m;
+    double t = move_time;
+    for (int i = sp->p_ind - 1; i >= 0; --i) {
+        t += sp->pulses[i].t;
+        double eval_t = t;
+        while (eval_t < 0.) {
+            struct move *p = list_prev_entry(prev, node);
+            if (prev == head_sentinel || p == head_sentinel) {
+                eval_t = 0.;
+                break;
+            }
+            prev = p;
+            t += prev->move_t;
+            eval_t = t;
+        }
+        double pos = (prev == head_sentinel)
+            ? get_axis_position(m, axis, 0.)
+            : get_axis_position(prev, axis, eval_t);
+        res += sp->pulses[i].a * pos;
+        t -= sp->pulses[i].t;
+    }
+    t = move_time;
+    struct move *next = m;
+    for (int i = sp->p_ind; i < num_pulses; ++i) {
+        t += sp->pulses[i].t;
+        double eval_t = t;
+        while (eval_t > next->move_t) {
+            if (next == tail_sentinel) {
+                eval_t = 0.;
+                break;
+            }
+            t -= next->move_t;
+            eval_t = t;
+            next = list_next_entry(next, node);
+        }
+        res += sp->pulses[i].a * get_axis_position(next, axis, eval_t);
+        t -= sp->pulses[i].t;
+    }
+    return res;
+}
+
+static inline int
+is_shaper_sk(struct stepper_kinematics *sk)
+{
+    if (!sk)
+        return 0;
+    return sk->calc_position_cb == shaper_x_calc_position
+        || sk->calc_position_cb == shaper_y_calc_position
+        || sk->calc_position_cb == shaper_z_calc_position
+        || sk->calc_position_cb == shaper_xyz_calc_position;
+}
+
+int __visible
+input_shaper_calc_coord(struct stepper_kinematics *sk, struct trapq *tq,
+                        struct move *m, double move_time, struct coord *out)
+{
+    if (!m || !out)
+        return 0;
+    *out = move_get_coord(m, move_time);
+    if (!is_shaper_sk(sk) || !tq)
+        return 0;
+    struct input_shaper *is = container_of(sk, struct input_shaper, sk);
+    int active = 0;
+    if (is->sp[0].num_pulses) {
+        out->x = calc_position_safe(tq, m, 'x', move_time, &is->sp[0]);
+        active = 1;
+    }
+    if (is->sp[1].num_pulses) {
+        out->y = calc_position_safe(tq, m, 'y', move_time, &is->sp[1]);
+        active = 1;
+    }
+    if (is->sp[2].num_pulses) {
+        out->z = calc_position_safe(tq, m, 'z', move_time, &is->sp[2]);
+        active = 1;
+    }
+    return active;
+}
+
 struct stepper_kinematics * __visible
 input_shaper_alloc(void)
 {

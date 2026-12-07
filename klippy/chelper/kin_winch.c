@@ -26,6 +26,8 @@
 #define WINCH_MAX_ANCHORS 26
 #define HP_PHYSICS_MAX_AXES WINCH_MAX_ANCHORS
 #include "physics_state.h"
+extern int input_shaper_calc_coord(struct stepper_kinematics *sk,
+    struct trapq *tq, struct move *m, double move_time, struct coord *out);
 // Three force rows, plus three moment rows when attachments are configured
 #define WINCH_MAX_ROWS 6
 #define EPSILON 1e-9
@@ -88,7 +90,9 @@ struct winch_flex {
     hp_physics_state physics_state;
     hp_physics_state checkpoint_state;
     hp_physics_state timeline_base_state;
+    struct stepper_kinematics *shaper_sk;
     double checkpoint_time;
+    double timeline_base_time;
     double timeline_horizon;
     int has_timeline_base;
     int has_timeline_horizon;
@@ -576,22 +580,23 @@ compute_static_forces(struct winch_flex *wf, const struct coord *pos,
 }
 
 static int
-is_spool_history_configured(const struct winch_flex *wf)
+is_spool_history_tracked(const struct winch_flex *wf)
 {
     return wf && (wf->spring_constant > 0.)
+        && fabs(wf->buildup_factor) <= 1e-12
         && (wf->spool_flattening > 0. || wf->strained_spool_storage != 0);
 }
 
 static int
-is_spool_history_active(const struct winch_flex *wf)
+is_spool_history_compensated(const struct winch_flex *wf)
 {
-    return is_spool_history_configured(wf) && wf->enabled;
+    return is_spool_history_tracked(wf) && wf->enabled;
 }
 
 static double
 axis_omr(const struct winch_flex *wf, int idx, double tension_n, int is_strand)
 {
-    if (!is_spool_history_configured(wf) || idx < 0 || idx >= wf->num_anchors)
+    if (!is_spool_history_tracked(wf) || idx < 0 || idx >= wf->num_anchors)
         return 0.;
     if (is_strand)
         return hp_spool_one_minus_rho_strand(
@@ -601,6 +606,22 @@ axis_omr(const struct winch_flex *wf, int idx, double tension_n, int is_strand)
         tension_n, (double)wf->mechanical_advantage[idx],
         (double)wf->lines_per_axis[idx], wf->spool_radius[idx],
         wf->spool_flattening, wf->strained_spool_storage, wf->spring_constant);
+}
+
+static double
+axis_strand_tension(const struct winch_flex *wf, const double forces[],
+                    const hp_sheave_route *routes, int i, double *unrouted_out)
+{
+    double ma = wf->mechanical_advantage[i] > 0 ? (double)wf->mechanical_advantage[i] : 1.;
+    double lines = wf->lines_per_axis[i] > 0 ? (double)wf->lines_per_axis[i] : 1.;
+    double tension = forces[i] / (ma * lines);
+    if (unrouted_out)
+        *unrouted_out = tension;
+    if (routes && routes[i].count) {
+        hp_sheave_route r = routes[i];
+        tension = hp_proximal_tension(forces[i] / lines, r.carrying_before, r.contacts, r.count);
+    }
+    return tension;
 }
 
 static void
@@ -620,20 +641,32 @@ evaluate_payout_with_state(struct winch_flex *wf, double x, double y, double z,
         distances[i] = line_length(wf, i, &pos, &exit);
     }
     const hp_physics_state *st = state ? state : &wf->physics_state;
+    int hist_tracked = is_spool_history_tracked(wf);
     if (!wf->enabled) {
+        double forces[WINCH_MAX_ANCHORS];
+        if (hist_tracked && omr_out) {
+            memset(forces, 0, sizeof(forces));
+            compute_static_forces(wf, &pos, forces, wf->flex_compensation_algorithm);
+        }
         for (int i = 0; i < num; ++i) {
             flex[i] = 0.;
             if (rest_out)
                 rest_out[i] = hp_relative_payout(distances[i], wf->distances_origin[i], 0.);
-            if (omr_out)
-                omr_out[i] = st->spool[i].omr_init;
+            if (omr_out) {
+                if (hist_tracked) {
+                    double tension = axis_strand_tension(wf, forces, routes, i, NULL);
+                    omr_out[i] = axis_omr(wf, i, tension, 1);
+                } else {
+                    omr_out[i] = st->spool[i].omr_init;
+                }
+            }
         }
         return;
     }
     double forces[WINCH_MAX_ANCHORS];
     memset(forces, 0, sizeof(forces));
     compute_static_forces(wf, &pos, forces, wf->flex_compensation_algorithm);
-    int spool_active = is_spool_history_active(wf);
+    int spool_comp = is_spool_history_compensated(wf);
     for (int i = 0; i < num; ++i) {
         // Without a spring constant there is no stretch to compensate
         if (!(wf->spring_constant > 0.)) {
@@ -654,13 +687,10 @@ evaluate_payout_with_state(struct winch_flex *wf, double x, double y, double z,
         // Convert per-line stretch to effector distance; steps/mm includes MA.
         double flex_span = wf->home_flex[i] - hp_span_extension(
             forces[i], spring_k, ma, wf->lines_per_axis[i]);
-        double tension = forces[i] / (ma * wf->lines_per_axis[i]);
+        double unrouted_t = 0.;
+        double tension = axis_strand_tension(wf, forces, routes, i, &unrouted_t);
         if (routes && routes[i].count) {
-            hp_sheave_route r = routes[i];
-            double proximal = hp_proximal_tension(forces[i] / wf->lines_per_axis[i],
-                r.carrying_before, r.contacts, r.count);
-            flex_span -= (proximal - tension) * wf->guy_wires[i] / (wf->spring_constant * ma);
-            tension = proximal;
+            flex_span -= (tension - unrouted_t) * wf->guy_wires[i] / (wf->spring_constant * ma);
         }
         double rest_payout = hp_relative_payout(distances[i], wf->distances_origin[i], flex_span);
         double omr_now = axis_omr(wf, i, tension, 1);
@@ -668,7 +698,7 @@ evaluate_payout_with_state(struct winch_flex *wf, double x, double y, double z,
             rest_out[i] = rest_payout;
         if (omr_out)
             omr_out[i] = omr_now;
-        if (spool_active) {
+        if (spool_comp) {
             double enc_payout = hp_spool_preview_enc(&st->spool[i], rest_payout, omr_now);
             flex[i] = isfinite(enc_payout)
                 ? (flex_span + (enc_payout - rest_payout)) : flex_span;
@@ -707,7 +737,7 @@ evaluate_single_axis_with_spool(struct winch_flex *wf, int axis,
     double spring_k = wf->spring_constant / spring_length;
     double flex_span = wf->home_flex[axis] - hp_span_extension(
         forces[axis], spring_k, ma, wf->lines_per_axis[axis]);
-    if (is_spool_history_active(wf) && spool_axis) {
+    if (is_spool_history_compensated(wf) && spool_axis) {
         double rest_payout = hp_relative_payout(d_axis, wf->distances_origin[axis], flex_span);
         double omr_now = axis_omr(wf, axis, forces[axis], 0);
         double enc_payout = hp_spool_preview_enc(spool_axis, rest_payout, omr_now);
@@ -1208,8 +1238,21 @@ compute_omr_init_all(struct winch_flex *wf)
 {
     for (int i = 0; i < wf->num_anchors; ++i) {
         double omr0 = axis_omr(wf, i, wf->home_tension[i], 0);
-        wf->omr_init[i] = isfinite(omr0) ? omr0 : 0.;
+        wf->omr_init[i] = isfinite(omr0) ? hp_spool_clamp_omr(omr0) : 0.;
     }
+}
+
+static void
+reset_timeline_cache(struct winch_flex *wf)
+{
+    if (!wf)
+        return;
+    wf->timeline_base_state = wf->physics_state;
+    wf->timeline_base_time = 0.;
+    wf->has_timeline_base = 1;
+    wf->timeline_count = 0;
+    wf->has_timeline_horizon = 0;
+    wf->timeline_horizon = 0.;
 }
 
 static void
@@ -1218,18 +1261,14 @@ init_home_physics_states(struct winch_flex *wf)
     if (!wf || wf->num_anchors <= 0)
         return;
     compute_omr_init_all(wf);
-    uint32_t flags = is_spool_history_active(wf)
+    uint32_t flags = is_spool_history_tracked(wf)
         ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
     ++wf->physics_generation;
     hp_physics_state_init_home(&wf->physics_state, (uint16_t)wf->num_anchors,
                                flags, wf->omr_init, wf->physics_generation);
     wf->checkpoint_state = wf->physics_state;
-    wf->timeline_base_state = wf->physics_state;
-    wf->has_timeline_base = 1;
-    wf->timeline_count = 0;
-    wf->has_timeline_horizon = 0;
-    wf->timeline_horizon = 0.;
     wf->checkpoint_time = 0.;
+    reset_timeline_cache(wf);
 }
 
 static void
@@ -1281,6 +1320,26 @@ append_timeline_knot(struct winch_flex *wf, double t)
     return 1;
 }
 
+static int
+is_shaper_active(const struct winch_flex *wf)
+{
+    return wf && wf->shaper_sk
+        && (wf->shaper_sk->gen_steps_pre_active > 0.
+            || wf->shaper_sk->gen_steps_post_active > 0.);
+}
+
+static struct coord
+sample_trapq_coord(struct winch_flex *wf, struct trapq *tq, struct move *m,
+                   double move_time, int use_shaper)
+{
+    if (use_shaper && wf && wf->shaper_sk) {
+        struct coord out;
+        if (input_shaper_calc_coord(wf->shaper_sk, tq, m, move_time, &out))
+            return out;
+    }
+    return move_get_coord(m, move_time);
+}
+
 static void
 commit_pose_on_state(struct winch_flex *wf, hp_physics_state *st,
                      double x, double y, double z)
@@ -1291,21 +1350,70 @@ commit_pose_on_state(struct winch_flex *wf, hp_physics_state *st,
     double distances[WINCH_MAX_ANCHORS], flex[WINCH_MAX_ANCHORS];
     double rest[WINCH_MAX_ANCHORS], omr[WINCH_MAX_ANCHORS];
     evaluate_payout_with_state(wf, x, y, z, distances, flex, NULL, st, rest, omr);
-    if (!is_spool_history_active(wf)) {
+    if (!is_spool_history_tracked(wf)) {
+        int moved = 0;
         for (int i = 0; i < n; ++i) {
             if (!isfinite(rest[i]))
                 continue;
-            if (fabs(rest[i] - st->spool[i].rest_mm) > 0.0)
+            if (fabs(rest[i] - st->spool[i].rest_mm) > 0.0 || st->spool[i].count > 0u) {
                 st->spool[i].count = 0u;
+                moved = 1;
+            }
             st->spool[i].rest_mm = rest[i];
             st->spool[i].enc_mm = rest[i];
         }
+        if (moved)
+            hp_physics_state_set_uncertain(st, 1);
         return;
     }
+    int comp = is_spool_history_compensated(wf);
     for (int i = 0; i < n; ++i) {
-        if (isfinite(rest[i]) && isfinite(omr[i]))
+        if (!isfinite(rest[i]) || !isfinite(omr[i]))
+            continue;
+        if (comp)
             (void)hp_spool_commit_rest(&st->spool[i], rest[i], omr[i]);
+        else
+            (void)hp_spool_commit_enc(&st->spool[i], rest[i], omr[i]);
     }
+}
+
+static int
+integrate_trapq_segment(struct winch_flex *wf, struct trapq *tq, struct move *m,
+                        double t_a, double t_b, int use_shaper)
+{
+    if (!(t_b > t_a))
+        return 1;
+    if (wf->timeline_count == 0 && !wf->has_timeline_horizon) {
+        wf->timeline_base_state = wf->physics_state;
+        wf->timeline_base_time = t_a;
+        wf->has_timeline_base = 1;
+        if (!append_timeline_knot(wf, t_a))
+            return 0;
+    }
+    struct coord p0 = sample_trapq_coord(wf, tq, m, t_a - m->print_time, use_shaper);
+    struct coord p1 = sample_trapq_coord(wf, tq, m, t_b - m->print_time, use_shaper);
+    double dist = hypot3(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+    double step_len = use_shaper ? 2.0 : 5.0;
+    double raw_steps = dist > 0. ? ceil(dist / step_len) : 1.;
+    if (use_shaper) {
+        double time_steps = ceil((t_b - t_a) / 0.002);
+        if (time_steps > raw_steps)
+            raw_steps = time_steps;
+    }
+    if (!isfinite(raw_steps) || raw_steps > 4096.)
+        raw_steps = 4096.;
+    int steps = (int)raw_steps;
+    if (steps < 1)
+        steps = 1;
+    double dt = (t_b - t_a) / (double)steps;
+    for (int k = 1; k <= steps; ++k) {
+        double tk = (k == steps) ? t_b : (t_a + dt * (double)k);
+        struct coord pk = sample_trapq_coord(wf, tq, m, tk - m->print_time, use_shaper);
+        commit_pose_on_state(wf, &wf->physics_state, pk.x, pk.y, pk.z);
+        if (!append_timeline_knot(wf, tk))
+            return 0;
+    }
+    return 1;
 }
 
 void __visible
@@ -1315,6 +1423,7 @@ winch_flex_prepare_flush(struct winch_flex *wf, struct trapq *tq,
     if (!wf || !tq || wf->num_anchors <= 0 || !isfinite(step_gen_time))
         return;
     int n = wf->num_anchors;
+    trapq_check_sentinels(tq);
 
     double clean_clear = isfinite(clear_history_time) ? clear_history_time : 0.0;
     double prune_before = fmin(clean_clear, step_gen_time - 1.0);
@@ -1327,6 +1436,7 @@ winch_flex_prepare_flush(struct winch_flex *wf, struct trapq *tq,
             memcpy(wf->timeline_base_state.spool,
                    &wf->timeline_spools[(size_t)base_idx * (size_t)n],
                    (size_t)n * sizeof(hp_spool_axis_state));
+            wf->timeline_base_time = wf->timeline_times[base_idx];
             wf->has_timeline_base = 1;
             int rem = wf->timeline_count - keep_from;
             memmove(wf->timeline_times, wf->timeline_times + keep_from,
@@ -1337,6 +1447,10 @@ winch_flex_prepare_flush(struct winch_flex *wf, struct trapq *tq,
             wf->timeline_count = rem;
         }
     }
+
+    int use_shaper = is_shaper_active(wf);
+    double pre = use_shaper ? wf->shaper_sk->gen_steps_pre_active : 0.;
+    double post = use_shaper ? wf->shaper_sk->gen_steps_post_active : 0.;
 
     struct move *head_sentinel = list_first_entry(&tq->moves, struct move, node);
     struct move *tail_sentinel = list_last_entry(&tq->moves, struct move, node);
@@ -1353,32 +1467,75 @@ winch_flex_prepare_flush(struct winch_flex *wf, struct trapq *tq,
             continue;
         if (wf->timeline_count == 0 && !wf->has_timeline_horizon) {
             wf->timeline_base_state = wf->physics_state;
+            wf->timeline_base_time = t_a;
             wf->has_timeline_base = 1;
             if (!append_timeline_knot(wf, t_a))
                 return;
         }
         if (m->start_v != 0. || m->half_accel != 0.) {
-            struct coord p0 = move_get_coord(m, t_a - m->print_time);
-            struct coord p1 = move_get_coord(m, t_b - m->print_time);
-            double dist = hypot3(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
-            double raw_steps = dist > 0. ? ceil(dist / 5.0) : 1.;
-            if (!isfinite(raw_steps) || raw_steps > 4096.)
-                raw_steps = 4096.;
-            int steps = (int)raw_steps;
-            if (steps < 1)
-                steps = 1;
-            double dt = (t_b - t_a) / (double)steps;
-            for (int k = 1; k <= steps; ++k) {
-                double tk = (k == steps) ? t_b : (t_a + dt * (double)k);
-                struct coord pk = move_get_coord(m, tk - m->print_time);
-                commit_pose_on_state(wf, &wf->physics_state, pk.x, pk.y, pk.z);
-                if (!append_timeline_knot(wf, tk))
+            if (!integrate_trapq_segment(wf, tq, m, t_a, t_b, use_shaper))
+                return;
+        } else if (use_shaper) {
+            double left_end = t_a;
+            for (struct move *p = list_prev_entry(m, node);
+                 p != head_sentinel && p->print_time + p->move_t + post > t_a;
+                 p = list_prev_entry(p, node)) {
+                if (p->start_v != 0. || p->half_accel != 0.) {
+                    double e = fmin(t_b, p->print_time + p->move_t + post);
+                    if (e > left_end)
+                        left_end = e;
+                }
+            }
+            double right_start = t_b;
+            for (struct move *nx = list_next_entry(m, node);
+                 nx != tail_sentinel && nx->print_time - pre < t_b;
+                 nx = list_next_entry(nx, node)) {
+                if (nx->start_v != 0. || nx->half_accel != 0.) {
+                    double s = fmax(t_a, nx->print_time - pre);
+                    if (s < right_start)
+                        right_start = s;
+                }
+            }
+            if (left_end >= right_start) {
+                if (!integrate_trapq_segment(wf, tq, m, t_a, t_b, 1))
+                    return;
+            } else {
+                if (left_end > t_a && !integrate_trapq_segment(wf, tq, m, t_a, left_end, 1))
+                    return;
+                if (right_start < t_b && !integrate_trapq_segment(wf, tq, m, right_start, t_b, 1))
                     return;
             }
         }
         if (!wf->has_timeline_horizon || t_b > wf->timeline_horizon) {
             wf->timeline_horizon = t_b;
             wf->has_timeline_horizon = 1;
+        }
+    }
+
+    if (use_shaper && post > 0. && list_prev_entry(tail_sentinel, node) != head_sentinel) {
+        double tail_active_end = -INFINITY;
+        for (struct move *p = list_prev_entry(tail_sentinel, node);
+             p != head_sentinel && p->print_time + p->move_t + post > tail_sentinel->print_time;
+             p = list_prev_entry(p, node)) {
+            if (p->start_v != 0. || p->half_accel != 0.) {
+                double e = p->print_time + p->move_t + post;
+                if (e > tail_active_end)
+                    tail_active_end = e;
+            }
+        }
+        if (isfinite(tail_active_end)) {
+            double tail_a = wf->has_timeline_horizon
+                ? fmax(tail_sentinel->print_time, wf->timeline_horizon)
+                : tail_sentinel->print_time;
+            double tail_b = fmin(tail_active_end, step_gen_time);
+            if (tail_b > tail_a) {
+                if (!integrate_trapq_segment(wf, tq, tail_sentinel, tail_a, tail_b, 1))
+                    return;
+                if (!wf->has_timeline_horizon || tail_b > wf->timeline_horizon) {
+                    wf->timeline_horizon = tail_b;
+                    wf->has_timeline_horizon = 1;
+                }
+            }
         }
     }
 }
@@ -1399,16 +1556,58 @@ winch_flex_save_checkpoint(struct winch_flex *wf, double print_time)
 }
 
 void __visible
+winch_flex_set_shaper(struct winch_flex *wf, struct stepper_kinematics *shaper_sk)
+{
+    if (!wf)
+        return;
+    wf->shaper_sk = shaper_sk;
+}
+
+void __visible
+winch_flex_set_uncertain(struct winch_flex *wf, int uncertain)
+{
+    if (!wf)
+        return;
+    hp_physics_state_set_uncertain(&wf->physics_state, uncertain ? 1 : 0);
+}
+
+int __visible
+winch_flex_is_uncertain(const struct winch_flex *wf)
+{
+    if (!wf)
+        return 0;
+    return (wf->physics_state.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN) ? 1 : 0;
+}
+
+int __visible
+winch_flex_is_spool_tracked(const struct winch_flex *wf)
+{
+    return is_spool_history_tracked(wf);
+}
+
+void __visible
 winch_flex_commit_pose(struct winch_flex *wf, double x, double y, double z)
 {
     if (!wf || wf->num_anchors <= 0 || !isfinite(x) || !isfinite(y) || !isfinite(z))
         return;
     commit_pose_on_state(wf, &wf->physics_state, x, y, z);
-    wf->timeline_base_state = wf->physics_state;
-    wf->has_timeline_base = 1;
-    wf->timeline_count = 0;
-    wf->has_timeline_horizon = 0;
-    wf->timeline_horizon = 0.;
+    reset_timeline_cache(wf);
+}
+
+void __visible
+winch_flex_rebase_pose(struct winch_flex *wf, double x, double y, double z)
+{
+    if (!wf || wf->num_anchors <= 0 || !isfinite(x) || !isfinite(y) || !isfinite(z))
+        return;
+    double distances[WINCH_MAX_ANCHORS], flex[WINCH_MAX_ANCHORS];
+    double rest[WINCH_MAX_ANCHORS];
+    evaluate_payout_with_state(wf, x, y, z, distances, flex, NULL,
+                               &wf->physics_state, rest, NULL);
+    if (wf->enabled && wf->spring_constant > 0.)
+        (void)hp_physics_state_rebase_rest(&wf->physics_state, rest);
+    else
+        (void)hp_physics_state_rebase_enc(&wf->physics_state, rest);
+    reset_timeline_cache(wf);
 }
 
 void __visible
@@ -1420,11 +1619,7 @@ winch_flex_reconcile_pose(struct winch_flex *wf, double x, double y, double z,
     hp_physics_state next = from_checkpoint ? wf->checkpoint_state : wf->physics_state;
     commit_pose_on_state(wf, &next, x, y, z);
     wf->physics_state = next;
-    wf->timeline_base_state = next;
-    wf->has_timeline_base = 1;
-    wf->timeline_count = 0;
-    wf->has_timeline_horizon = 0;
-    wf->timeline_horizon = 0.;
+    reset_timeline_cache(wf);
 }
 
 void __visible
@@ -1440,56 +1635,122 @@ winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_
     double distances[WINCH_MAX_ANCHORS], flex[WINCH_MAX_ANCHORS];
     double rest[WINCH_MAX_ANCHORS], omr[WINCH_MAX_ANCHORS];
     evaluate_payout_with_state(wf, x, y, z, distances, flex, NULL, &next, rest, omr);
+    int tracked = is_spool_history_tracked(wf);
+    int all_valid = tracked;
     for (int i = 0; i < n; ++i) {
         double enc_mm = motor_position_to_relative_payout(wf, i, motor_pos[i]);
-        if (is_spool_history_active(wf)) {
+        if (tracked) {
             if (isfinite(enc_mm) && isfinite(omr[i]))
                 (void)hp_spool_commit_enc(&next.spool[i], enc_mm, omr[i]);
+            else
+                all_valid = 0;
         } else if (isfinite(enc_mm)) {
-            if (fabs(enc_mm - next.spool[i].rest_mm) > 0.0)
+            if (fabs(enc_mm - next.spool[i].rest_mm) > 0.0 || next.spool[i].count > 0u) {
                 next.spool[i].count = 0u;
+                hp_physics_state_set_uncertain(&next, 1);
+            }
             next.spool[i].enc_mm = enc_mm;
             next.spool[i].rest_mm = enc_mm;
         }
     }
+    if (all_valid)
+        hp_physics_state_set_uncertain(&next, 0);
     wf->physics_state = next;
-    wf->timeline_base_state = next;
-    wf->has_timeline_base = 1;
-    wf->timeline_count = 0;
-    wf->has_timeline_horizon = 0;
-    wf->timeline_horizon = 0.;
+    reset_timeline_cache(wf);
+}
+
+static void
+integrate_interval_range(struct winch_flex *wf, struct trapq *tq,
+                         double t_start, double t_end, int use_shaper)
+{
+    if (!wf || !tq || !(t_end > t_start))
+        return;
+    trapq_check_sentinels(tq);
+    struct move *head_sentinel = list_first_entry(&tq->moves, struct move, node);
+    struct move *tail_sentinel = list_last_entry(&tq->moves, struct move, node);
+    double cursor = t_start;
+    for (struct move *m = list_next_entry(head_sentinel, node);
+         m != tail_sentinel; m = list_next_entry(m, node)) {
+        double move_end = m->print_time + m->move_t;
+        if (move_end <= cursor)
+            continue;
+        if (m->print_time >= t_end)
+            break;
+        double a = fmax(cursor, m->print_time);
+        double b = fmin(t_end, move_end);
+        if (b > a) {
+            if (use_shaper || m->start_v != 0. || m->half_accel != 0.)
+                (void)integrate_trapq_segment(wf, tq, m, a, b, use_shaper);
+            cursor = b;
+        }
+    }
+    if (cursor < t_end && use_shaper) {
+        double a = fmax(cursor, tail_sentinel->print_time);
+        if (t_end > a && list_prev_entry(tail_sentinel, node) != head_sentinel)
+            (void)integrate_trapq_segment(wf, tq, tail_sentinel, a, t_end, 1);
+    }
+}
+
+void __visible
+winch_flex_discard_after_ex(struct winch_flex *wf, struct trapq *tq,
+                            double print_time, int mark_uncertain)
+{
+    if (!wf || wf->num_anchors <= 0 || !isfinite(print_time))
+        return;
+    int n = wf->num_anchors;
+    int did_truncate = 0;
+    double base_t = wf->timeline_base_time;
+    if (wf->timeline_count > 0 && wf->timeline_times && wf->timeline_spools) {
+        int keep = 0;
+        while (keep < wf->timeline_count && wf->timeline_times[keep] <= print_time)
+            ++keep;
+        did_truncate = (keep < wf->timeline_count)
+            || (wf->has_timeline_horizon && print_time + 1e-12 < wf->timeline_horizon);
+        if (keep > 0) {
+            memcpy(wf->physics_state.spool,
+                   &wf->timeline_spools[(size_t)(keep - 1) * (size_t)n],
+                   (size_t)n * sizeof(hp_spool_axis_state));
+            base_t = wf->timeline_times[keep - 1];
+            wf->timeline_horizon = base_t;
+            wf->has_timeline_horizon = 1;
+        } else if (wf->has_timeline_base) {
+            wf->physics_state = wf->timeline_base_state;
+            base_t = wf->timeline_base_time;
+            wf->has_timeline_horizon = 0;
+            wf->timeline_horizon = 0.;
+        }
+        wf->timeline_count = keep;
+    } else if (wf->has_timeline_horizon && print_time + 1e-12 < wf->timeline_horizon
+               && wf->has_timeline_base) {
+        did_truncate = 1;
+        wf->physics_state = wf->timeline_base_state;
+        base_t = wf->timeline_base_time;
+        wf->has_timeline_horizon = 0;
+        wf->timeline_horizon = 0.;
+    }
+    if (did_truncate) {
+        if (wf->has_timeline_base && print_time + 1e-9 < wf->timeline_base_time) {
+            hp_physics_state_set_uncertain(&wf->physics_state, 1);
+        } else if (print_time > base_t + 1e-9) {
+            if (tq != NULL) {
+                integrate_interval_range(wf, tq, base_t, print_time, is_shaper_active(wf));
+                wf->timeline_horizon = print_time;
+                wf->has_timeline_horizon = 1;
+            } else {
+                hp_physics_state_set_uncertain(&wf->physics_state, 1);
+            }
+        }
+    }
+    if (mark_uncertain)
+        hp_physics_state_set_uncertain(&wf->physics_state, 1);
+    hp_physics_state_set_spool_active(
+        &wf->physics_state, is_spool_history_tracked(wf) ? 1 : 0);
 }
 
 void __visible
 winch_flex_discard_after(struct winch_flex *wf, double print_time)
 {
-    if (!wf || wf->num_anchors <= 0 || !isfinite(print_time))
-        return;
-    int n = wf->num_anchors;
-    if (wf->timeline_count > 0 && wf->timeline_times && wf->timeline_spools) {
-        int keep = 0;
-        while (keep < wf->timeline_count && wf->timeline_times[keep] <= print_time)
-            ++keep;
-        if (keep > 0) {
-            memcpy(wf->physics_state.spool,
-                   &wf->timeline_spools[(size_t)(keep - 1) * (size_t)n],
-                   (size_t)n * sizeof(hp_spool_axis_state));
-            wf->timeline_horizon = wf->timeline_times[keep - 1];
-            wf->has_timeline_horizon = 1;
-        } else if (wf->has_timeline_base) {
-            wf->physics_state = wf->timeline_base_state;
-            wf->has_timeline_horizon = 0;
-            wf->timeline_horizon = 0.;
-        }
-        wf->timeline_count = keep;
-    } else if (wf->has_timeline_horizon && print_time < wf->timeline_horizon
-               && wf->has_timeline_base) {
-        wf->physics_state = wf->timeline_base_state;
-        wf->has_timeline_horizon = 0;
-        wf->timeline_horizon = 0.;
-    }
-    hp_physics_state_set_spool_active(
-        &wf->physics_state, is_spool_history_active(wf) ? 1 : 0);
+    winch_flex_discard_after_ex(wf, NULL, print_time, 0);
 }
 
 void __visible
@@ -1579,7 +1840,7 @@ winch_flex_set_spool_params(struct winch_flex *wf, int index,
         wf->timeline_base_state.spool[index].omr_init = wf->omr_init[index];
         wf->timeline_base_state.spool[index].rho_init = 1.0 - wf->omr_init[index];
     }
-    int active = is_spool_history_active(wf) ? 1 : 0;
+    int active = is_spool_history_tracked(wf) ? 1 : 0;
     if (wf->timeline_count == 0
         && wf->physics_state.spool[index].count == 0u
         && wf->physics_state.spool[index].enc_mm == 0.
@@ -1627,6 +1888,7 @@ winch_flex_configure(struct winch_flex *wf,
     wf->timeline_spools = NULL;
     wf->timeline_cap = 0;
     wf->timeline_count = 0;
+    wf->timeline_base_time = 0.;
     wf->has_timeline_horizon = 0;
     wf->timeline_horizon = 0.;
     wf->num_anchors = num_anchors;
@@ -1720,15 +1982,15 @@ winch_flex_set_enabled(struct winch_flex *wf, int enabled)
     if (!wf)
         return;
     wf->enabled = enabled ? 1 : 0;
-    int active = is_spool_history_active(wf) ? 1 : 0;
-    hp_physics_state_set_spool_active(&wf->physics_state, active);
-    hp_physics_state_set_spool_active(&wf->checkpoint_state, active);
+    int tracked = is_spool_history_tracked(wf) ? 1 : 0;
+    hp_physics_state_set_spool_active(&wf->physics_state, tracked);
+    hp_physics_state_set_spool_active(&wf->checkpoint_state, tracked);
     if (wf->has_timeline_base)
-        hp_physics_state_set_spool_active(&wf->timeline_base_state, active);
+        hp_physics_state_set_spool_active(&wf->timeline_base_state, tracked);
     if (wf->timeline_spools && wf->timeline_count > 0 && wf->num_anchors > 0) {
         size_t total = (size_t)wf->timeline_count * (size_t)wf->num_anchors;
         for (size_t k = 0u; k < total; ++k) {
-            if (active)
+            if (tracked)
                 wf->timeline_spools[k].flags |= (uint16_t)HP_SPOOL_FLAG_ACTIVE;
             else
                 wf->timeline_spools[k].flags &= (uint16_t)~HP_SPOOL_FLAG_ACTIVE;

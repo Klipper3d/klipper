@@ -238,9 +238,42 @@ class WinchFlexHelper:
             1 if from_checkpoint else 0)
 
     def discard_after(self, print_time):
+        self.discard_after_ex(None, print_time, mark_uncertain=False)
+
+    def discard_after_ex(self, trapq, print_time, mark_uncertain=False):
         if not self.ptr or self.ffi_lib is None:
             return
-        self.ffi_lib.winch_flex_discard_after(self.ptr, float(print_time))
+        tq_ptr = (trapq if isinstance(trapq, self.ffi_main.CData) and trapq != self.ffi_main.NULL
+                  else self.ffi_main.NULL)
+        self.ffi_lib.winch_flex_discard_after_ex(
+            self.ptr, tq_ptr, float(print_time), 1 if mark_uncertain else 0)
+
+    def rebase_pose(self, pos):
+        if not self.ptr or self.ffi_lib is None:
+            return
+        self.ffi_lib.winch_flex_rebase_pose(
+            self.ptr, float(pos[0]), float(pos[1]), float(pos[2]))
+
+    def set_shaper(self, shaper_sk=None):
+        if not self.ptr or self.ffi_lib is None:
+            return
+        sk_ptr = shaper_sk if shaper_sk is not None else self.ffi_main.NULL
+        self.ffi_lib.winch_flex_set_shaper(self.ptr, sk_ptr)
+
+    def set_uncertain(self, uncertain):
+        if not self.ptr or self.ffi_lib is None:
+            return
+        self.ffi_lib.winch_flex_set_uncertain(self.ptr, 1 if uncertain else 0)
+
+    def is_uncertain(self):
+        if not self.ptr or self.ffi_lib is None:
+            return False
+        return bool(self.ffi_lib.winch_flex_is_uncertain(self.ptr))
+
+    def is_spool_tracked(self):
+        if not self.ptr or self.ffi_lib is None:
+            return False
+        return bool(self.ffi_lib.winch_flex_is_spool_tracked(self.ptr))
 
     def get_spool_summary(self, axis, use_checkpoint=False):
         if not self.ptr or self.ffi_lib is None:
@@ -320,19 +353,28 @@ class WinchKinematics:
         gcode.register_command(
             'M666', self.cmd_M666,
             desc="Toggle winch flex compensation. Use M666 F0/F1.")
+        gcode.register_command(
+            'WINCH_RESET_SPOOL_HISTORY', self.cmd_WINCH_RESET_SPOOL_HISTORY,
+            desc="Reset tracked winch spool winding history and clear uncertainty.")
         flex_ptr = self.flex_helper.get_ptr()
         if not flex_ptr:
             raise config.error("Failed to initialise winch flex helper")
+        self._raw_stepper_kins = []
         for idx, s in enumerate(self.steppers):
             rdist, steps_per_rot = s.get_rotation_distance()
             self.flex_helper.set_spool_params(idx, rdist, steps_per_rot)
             s.setup_itersolve('winch_stepper_alloc', flex_ptr, idx)
+            self._raw_stepper_kins.append(s.get_stepper_kinematics())
             s.set_trapq(toolhead.get_trapq())
         # Anchor extents for status; workspace checks use the configured mode.
         acoords = list(zip(*self.anchors))
         self.axes_min = toolhead.Coord([min(a) for a in acoords])
         self.axes_max = toolhead.Coord([max(a) for a in acoords])
-        self.set_position([0., 0., 0.], "xyz")
+        self._in_home_finish = True
+        try:
+            self.set_position([0., 0., 0.], "xyz")
+        finally:
+            self._in_home_finish = False
         # Register timeline flush callback and homing/shutdown hooks
         self.motion_queuing = self.printer.lookup_object('motion_queuing', None)
         if self.motion_queuing is not None and hasattr(self.motion_queuing, 'register_flush_callback'):
@@ -346,10 +388,17 @@ class WinchKinematics:
         self._halley_tol = 1e-3
         self._halley_max_iters = 30
         self._halley_hybrid_iters = 3
+    def _sync_active_shaper(self):
+        sk = self.steppers[0].get_stepper_kinematics() if self.steppers else None
+        raw_kins = getattr(self, '_raw_stepper_kins', None)
+        raw_sk = raw_kins[0] if raw_kins else None
+        shaper = sk if (sk is not None and raw_sk is not None and sk != raw_sk) else None
+        self.flex_helper.set_shaper(shaper)
     def _on_flush(self, flush_time, step_gen_time):
         th = getattr(self, 'toolhead', None)
         if th is None:
             return
+        self._sync_active_shaper()
         trapq = th.get_trapq()
         mq = getattr(self, 'motion_queuing', None)
         if mq is not None and not getattr(mq, 'can_pause', True):
@@ -381,18 +430,24 @@ class WinchKinematics:
         self.flex_helper.save_checkpoint(t)
     def _on_shutdown(self):
         self._homing_in_progress = False
+        self._sync_active_shaper()
         printer = getattr(self, 'printer', None)
+        th = getattr(self, 'toolhead', None)
+        trapq = th.get_trapq() if th is not None and hasattr(th, 'get_trapq') else None
         if printer is None or not hasattr(printer, 'lookup_object'):
+            self.flex_helper.set_uncertain(True)
             return
         mcu = printer.lookup_object('mcu', None)
         if mcu is None or not hasattr(mcu, 'estimated_print_time'):
+            self.flex_helper.set_uncertain(True)
             return
         try:
             reactor = printer.get_reactor()
             est = float(mcu.estimated_print_time(reactor.monotonic()))
         except Exception:
+            self.flex_helper.set_uncertain(True)
             return
-        self.flex_helper.discard_after(est)
+        self.flex_helper.discard_after_ex(trapq, est, mark_uncertain=True)
     def get_steppers(self):
         return list(self.steppers)
     def calc_position(self, stepper_positions, sheave_routes=None, use_checkpoint=None):
@@ -430,14 +485,7 @@ class WinchKinematics:
             self._last_forward = result
         return result
     def set_position(self, newpos, homing_axes):
-        homing_set = set(homing_axes)
-        full_home = ({'x', 'y', 'z'} <= homing_set) or ({0, 1, 2} <= homing_set)
-        if full_home:
-            self._homing_in_progress = False
-            self.flex_helper.reset_physics_state()
-            if len(newpos) >= 3 and any(abs(float(c)) > 1e-12 for c in newpos[:3]):
-                self.flex_helper.reconcile_pose(newpos, from_checkpoint=False)
-        elif getattr(self, '_homing_in_progress', False):
+        if getattr(self, '_homing_in_progress', False):
             self.flex_helper.reconcile_pose(newpos, from_checkpoint=True)
             th = getattr(self, 'toolhead', None)
             t = 0.
@@ -446,11 +494,15 @@ class WinchKinematics:
                 if isinstance(val, (int, float)):
                     t = float(val)
             self.flex_helper.save_checkpoint(t)
-        else:
+        elif not getattr(self, '_in_home_finish', False):
+            self._sync_active_shaper()
             th = getattr(self, 'toolhead', None)
             pt = getattr(th, 'print_time', None)
             if isinstance(pt, (int, float)):
-                self.flex_helper.discard_after(pt)
+                trapq = th.get_trapq() if hasattr(th, 'get_trapq') else None
+                self.flex_helper.discard_after_ex(trapq, pt, mark_uncertain=False)
+            if len(newpos) >= 3:
+                self.flex_helper.rebase_pose(newpos)
         for s in self.steppers:
             s.set_position(newpos)
         if len(newpos) >= 3:
@@ -463,18 +515,49 @@ class WinchKinematics:
             self.toolhead.flush_step_generation()
         self.flex_helper.reset_physics_state()
         self._homing_in_progress = False
-        homing_state.set_axes([0, 1, 2])
-        homing_state.set_homed_position([0., 0., 0.])
+        self._in_home_finish = True
+        try:
+            homing_state.set_axes([0, 1, 2])
+            homing_state.set_homed_position([0., 0., 0.])
+        finally:
+            self._in_home_finish = False
     def check_move(self, move):
         if not self.flex_helper.is_reachable(move.end_pos):
             raise move.move_error("Move outside configured winch workspace")
     def get_status(self, eventtime):
         # XXX - homed_checks and rail limits not implemented
+        axes = []
+        for idx in range(self.flex_helper.num):
+            enc_mm, rest_mm, coils = self.flex_helper.get_spool_summary(idx, False)
+            axes.append({
+                'enc_mm': enc_mm,
+                'rest_mm': rest_mm,
+                'correction_mm': rest_mm - enc_mm,
+                'coils': coils,
+            })
         return {
             'homed_axes': 'xyz',
             'axis_minimum': self.axes_min,
             'axis_maximum': self.axes_max,
+            'spool_history': {
+                'tracked': self.flex_helper.is_spool_tracked(),
+                'compensated': self.flex_helper.is_active(),
+                'uncertain': self.flex_helper.is_uncertain(),
+                'axes': axes,
+            },
         }
+
+    def cmd_WINCH_RESET_SPOOL_HISTORY(self, gcmd):
+        self.toolhead.wait_moves()
+        current_pos = list(self.toolhead.get_position())
+        self.flex_helper.reset_physics_state()
+        if len(current_pos) >= 3:
+            if any(abs(float(c)) > 1e-12 for c in current_pos[:3]):
+                self.flex_helper.rebase_pose(current_pos)
+            for s in self.steppers:
+                s.set_position(current_pos)
+            self._last_forward = list(current_pos[:3])
+        gcmd.respond_info("Winch spool history reset and uncertainty cleared.")
 
     def _apply_flex_transition(self, current_pos, previous_motor_positions):
         moves = []
@@ -532,14 +615,13 @@ class WinchKinematics:
                 self.flex_helper.set_active(current_state)
                 self.set_position(current_pos, "")
                 raise gcmd.error(f"Failed to apply flex transition: {exc}")
-            if actual:
-                delta_map = dict(adjustments)
-                executed = [
-                    prev + delta_map.get(s.get_name(), 0.)
-                    for prev, s in zip(previous_motor_positions, self.steppers)
-                ]
-                self.flex_helper.reconcile_motor_positions(
-                    executed, current_pos, from_checkpoint=False)
+            delta_map = dict(adjustments)
+            executed = [
+                prev + delta_map.get(s.get_name(), 0.)
+                for prev, s in zip(previous_motor_positions, self.steppers)
+            ]
+            self.flex_helper.reconcile_motor_positions(
+                executed, current_pos, from_checkpoint=False)
             self.set_position(current_pos, "")
             if adjustments:
                 deltas = ", ".join(

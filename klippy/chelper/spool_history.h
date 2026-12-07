@@ -28,6 +28,7 @@
 #define HP_SPOOL_COIL_MERGE_TOL 1e-6
 #define HP_SPOOL_MAX_OMR 0.999999
 #define HP_SPOOL_FLAG_ACTIVE 1u
+#define HP_SPOOL_FLAG_UNCERTAIN 2u
 
 typedef struct hp_spool_coil {
     HP_SPOOL_COIL_SCALAR geom_mm;
@@ -154,6 +155,44 @@ hp_spool_axis_init(hp_spool_axis_state *s, double omr_init, int active)
     s->count = 0u;
     s->flags = active ? (uint16_t)HP_SPOOL_FLAG_ACTIVE : 0u;
     s->reserved = 0u;
+}
+
+static inline void
+hp_spool_mark_uncertain(hp_spool_axis_state *s, int uncertain)
+{
+    if (!s)
+        return;
+    if (uncertain)
+        s->flags |= (uint16_t)HP_SPOOL_FLAG_UNCERTAIN;
+    else
+        s->flags &= (uint16_t)~HP_SPOOL_FLAG_UNCERTAIN;
+}
+
+static inline int
+hp_spool_rebase_pair(double *primary, double *secondary, double next_primary)
+{
+    if (!primary || !secondary || !isfinite(next_primary)
+        || !isfinite(*primary) || !isfinite(*secondary))
+        return 0;
+    double delta = next_primary - *primary;
+    double next_secondary = *secondary + delta;
+    if (!isfinite(delta) || !isfinite(next_secondary))
+        return 0;
+    *primary = next_primary;
+    *secondary = next_secondary;
+    return 1;
+}
+
+static inline int
+hp_spool_rebase_enc(hp_spool_axis_state *s, double new_enc_mm)
+{
+    return s ? hp_spool_rebase_pair(&s->enc_mm, &s->rest_mm, new_enc_mm) : 0;
+}
+
+static inline int
+hp_spool_rebase_rest(hp_spool_axis_state *s, double new_rest_mm)
+{
+    return s ? hp_spool_rebase_pair(&s->rest_mm, &s->enc_mm, new_rest_mm) : 0;
 }
 
 static inline double

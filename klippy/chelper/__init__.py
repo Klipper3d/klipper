@@ -189,6 +189,13 @@ defs_kin_winch = """
     void winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_pos,
         double x, double y, double z, int from_checkpoint);
     void winch_flex_discard_after(struct winch_flex *wf, double print_time);
+    void winch_flex_discard_after_ex(struct winch_flex *wf, struct trapq *tq,
+        double print_time, int mark_uncertain);
+    void winch_flex_rebase_pose(struct winch_flex *wf, double x, double y, double z);
+    void winch_flex_set_shaper(struct winch_flex *wf, struct stepper_kinematics *shaper_sk);
+    void winch_flex_set_uncertain(struct winch_flex *wf, int uncertain);
+    int winch_flex_is_uncertain(const struct winch_flex *wf);
+    int winch_flex_is_spool_tracked(const struct winch_flex *wf);
     void winch_flex_get_spool_summary(const struct winch_flex *wf, int axis,
         int use_checkpoint, double *enc_out, double *rest_out, int *count_out);
     int winch_forward_solve(struct winch_flex *wf, const double *motor_pos,
@@ -222,6 +229,8 @@ defs_kin_shaper = """
     int input_shaper_set_sk(struct stepper_kinematics *sk
         , struct stepper_kinematics *orig_sk);
     void input_shaper_update_sk(struct stepper_kinematics *sk);
+    int input_shaper_calc_coord(struct stepper_kinematics *sk, struct trapq *tq,
+        struct move *m, double move_time, struct coord *out);
     struct stepper_kinematics * input_shaper_alloc(void);
 """
 
