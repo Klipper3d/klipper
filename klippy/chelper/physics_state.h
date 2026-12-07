@@ -11,20 +11,29 @@
  * or hidden mutation during speculative solver/Jacobian queries.
  *
  * Firmware-independent Physical-State Lifecycle Contract:
+ *   Invariant: Software operations must never turn unknown physical history
+ *   into known physical history.
+ *
  *   1. Speculative preview: hp_spool_preview_enc/rest must never mutate state.
  *   2. Committed motion: advance state using the actually executed trajectory
  *      and tension (even while payout compensation is disabled).
  *   3. Compensation toggle: toggling F0/F1 switches compensation output only;
- *      it must never wipe tracked winding history.
- *   4. Coordinate rebase (e.g., G92 / Klipper SET_KINEMATIC_POSITION): shifts
- *      encoder/rest coordinates via hp_physics_state_rebase_enc or
- *      hp_physics_state_rebase_rest while preserving all stored coils and
- *      material deficit (rest_mm - enc_mm).
- *   5. Motion reconciliation / interruption: advance/rewind to actual motor
- *      endpoints; if unknown sub-interval motion occurred, mark
+ *      it must never wipe tracked winding history or clear uncertainty.
+ *   4. Coordinate rebase & ordinary homing (G92 / G28 / homeall.g / Klipper
+ *      home() / SET_KINEMATIC_POSITION): shifts encoder/rest coordinates via
+ *      hp_physics_state_rebase_enc or hp_physics_state_rebase_rest while
+ *      preserving all stored coils, material deficit (rest_mm - enc_mm), and
+ *      any existing HP_PHYSICS_FLAG_UNCERTAIN.
+ *   5. Parameter updates, motion reconciliation & interruption: compatible or
+ *      identical parameter updates preserve state; storage-law, step-scale,
+ *      or axis-count updates after accumulated motion preserve coils and mark
+ *      HP_PHYSICS_FLAG_UNCERTAIN; reconciliation/interruption keeps
+ *      HP_PHYSICS_FLAG_UNCERTAIN sticky.
+ *   6. Explicit physical storage init (ONLY M666 D1 / WINCH_RESET_SPOOL_HISTORY,
+ *      under the documented physical precondition that the machine is at
+ *      standstill and all drums hold uniform prewound material at M666 T /
+ *      winch_home_tension): resets coil stacks to baseline and clears
  *      HP_PHYSICS_FLAG_UNCERTAIN.
- *   6. Physical storage init (G28 / explicit M666 D1 / WINCH_RESET_SPOOL_HISTORY):
- *      initialize coil stacks at M666 T preload and clear HP_PHYSICS_FLAG_UNCERTAIN.
  */
 
 #ifndef HP_PHYSICS_MAX_AXES

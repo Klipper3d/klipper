@@ -355,7 +355,8 @@ class WinchKinematics:
             desc="Toggle winch flex compensation. Use M666 F0/F1.")
         gcode.register_command(
             'WINCH_RESET_SPOOL_HISTORY', self.cmd_WINCH_RESET_SPOOL_HISTORY,
-            desc="Reset tracked winch spool winding history and clear uncertainty.")
+            desc=("Explicitly initialize spool winding history to uniform winch_home_tension baseline "
+                  "and clear uncertainty (requires standstill with physically uniform drums)."))
         flex_ptr = self.flex_helper.get_ptr()
         if not flex_ptr:
             raise config.error("Failed to initialise winch flex helper")
@@ -370,11 +371,8 @@ class WinchKinematics:
         acoords = list(zip(*self.anchors))
         self.axes_min = toolhead.Coord([min(a) for a in acoords])
         self.axes_max = toolhead.Coord([max(a) for a in acoords])
-        self._in_home_finish = True
-        try:
-            self.set_position([0., 0., 0.], "xyz")
-        finally:
-            self._in_home_finish = False
+        # Initial boot state has zero accumulated winding history; rebase without marking uncertainty.
+        self.set_position([0., 0., 0.], "xyz")
         # Register timeline flush callback and homing/shutdown hooks
         self.motion_queuing = self.printer.lookup_object('motion_queuing', None)
         if self.motion_queuing is not None and hasattr(self.motion_queuing, 'register_flush_callback'):
@@ -494,15 +492,14 @@ class WinchKinematics:
                 if isinstance(val, (int, float)):
                     t = float(val)
             self.flex_helper.save_checkpoint(t)
-        elif not getattr(self, '_in_home_finish', False):
+        elif len(newpos) >= 3:
             self._sync_active_shaper()
             th = getattr(self, 'toolhead', None)
             pt = getattr(th, 'print_time', None)
             if isinstance(pt, (int, float)):
                 trapq = th.get_trapq() if hasattr(th, 'get_trapq') else None
                 self.flex_helper.discard_after_ex(trapq, pt, mark_uncertain=False)
-            if len(newpos) >= 3:
-                self.flex_helper.rebase_pose(newpos)
+            self.flex_helper.rebase_pose(newpos)
         for s in self.steppers:
             s.set_position(newpos)
         if len(newpos) >= 3:
@@ -511,16 +508,13 @@ class WinchKinematics:
         # XXX - homing not implemented
         pass
     def home(self, homing_state):
+        # Ordinary homing only rebases software coordinates; it does not unwind/re-preload
+        # the physical drum and must preserve tracked coils and any sticky uncertainty.
         if hasattr(self.toolhead, 'flush_step_generation'):
             self.toolhead.flush_step_generation()
-        self.flex_helper.reset_physics_state()
         self._homing_in_progress = False
-        self._in_home_finish = True
-        try:
-            homing_state.set_axes([0, 1, 2])
-            homing_state.set_homed_position([0., 0., 0.])
-        finally:
-            self._in_home_finish = False
+        homing_state.set_axes([0, 1, 2])
+        homing_state.set_homed_position([0., 0., 0.])
     def check_move(self, move):
         if not self.flex_helper.is_reachable(move.end_pos):
             raise move.move_error("Move outside configured winch workspace")
@@ -548,6 +542,11 @@ class WinchKinematics:
         }
 
     def cmd_WINCH_RESET_SPOOL_HISTORY(self, gcmd):
+        """Explicitly initialize spool winding history to uniform baseline and clear uncertainty.
+
+        Physical precondition: the machine is at standstill and all drums physically hold
+        uniform prewound material at the configured winch_home_tension baseline.
+        """
         self.toolhead.wait_moves()
         current_pos = list(self.toolhead.get_position())
         self.flex_helper.reset_physics_state()

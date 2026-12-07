@@ -437,13 +437,25 @@ class WinchFlexHelperTests(unittest.TestCase):
         kin.set_position([120.0, -90.0, 40.0], "")
         self.assertEqual([helper.get_spool_summary(i) for i in range(4)], reconciled)
 
-        # WinchKinematics.home (G28) flushes step generation & resets coils across prints.
+        # Ordinary WinchKinematics.home (G28 / homing) rebases software coordinates WITHOUT resetting
+        # drum winding history or clearing sticky uncertainty; only WINCH_RESET_SPOOL_HISTORY resets!
         kin.toolhead = Mock()
         kin.toolhead.print_time = 0.0
         kin.toolhead.get_last_move_time.return_value = 0.0
         homing_state = Mock()
-        homing_state.set_homed_position.side_effect = lambda pos: kin.set_position(pos, "")
+        homing_state.set_homed_position.side_effect = lambda pos: kin.set_position(pos, "xyz")
+        pre_home = [helper.get_spool_summary(i) for i in range(4)]
+        pre_home_deficits = [r - e for e, r, _ in pre_home]
+        pre_home_counts = [c for _, _, c in pre_home]
+        helper.set_uncertain(True)
         kin.home(homing_state)
+        self.assertEqual([helper.get_spool_summary(i)[2] for i in range(4)], pre_home_counts)
+        for (e, r, _), df in zip([helper.get_spool_summary(i) for i in range(4)], pre_home_deficits):
+            self.assertAlmostEqual(r - e, df, places=9)
+        self.assertTrue(helper.is_uncertain())
+        kin.toolhead.get_position.return_value = (0.0, 0.0, 0.0)
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
         self.assertEqual([helper.get_spool_summary(i) for i in range(4)], [(0.0, 0.0, 0)] * 4)
 
         # Standalone SET_KINEMATIC_POSITION (homing_axes="xyz" outside homing) rebases enc/rest
@@ -465,11 +477,15 @@ class WinchFlexHelperTests(unittest.TestCase):
         kin.toolhead.get_position.return_value = (120.0, -90.0, 40.0)
         kin.cmd_WINCH_RESET_SPOOL_HISTORY(gcmd_rst)
         self.assertEqual([helper.get_spool_summary(i)[2] for i in range(4)], [0] * 4)
-        kin.home(homing_state)
+        kin.set_position([0.0, 0.0, 0.0], "xyz")
+        for e, r, c in [helper.get_spool_summary(i) for i in range(4)]:
+            self.assertAlmostEqual(e, r, places=12)
+            self.assertEqual(c, 0)
+        kin.toolhead.get_position.return_value = (0.0, 0.0, 0.0)
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
         self.assertEqual([helper.get_spool_summary(i) for i in range(4)], [(0.0, 0.0, 0)] * 4)
 
-        # M666 F0 -> F1 with real float print_time preserves coils (discard_after re-syncs active flags).
-        kin.home(homing_state)
+        # M666 F0 -> F1 with real float print_time preserves coils & keeps pre-existing uncertainty sticky.
         self.assertEqual(helper.get_spool_summary(3)[2], 0)
         pose_paused = (-250.0, -200.0, 100.0)
         helper.commit_pose(pose_paused)
@@ -497,6 +513,20 @@ class WinchFlexHelperTests(unittest.TestCase):
         q_after = [lib.itersolve_calc_position_from_coord(s, 100.0, 100.0, 80.0) for s in steppers]
         self.assertNotEqual(q_after, [lib.itersolve_calc_position_from_coord(s, 0., 0., 0.) for s in steppers])
 
+        # Reconciling finite motor endpoints MUST NOT clear previously accumulated uncertainty;
+        # non-finite endpoints MUST set uncertainty; discard_after_ex MUST preserve sticky uncertainty.
+        helper.set_uncertain(True)
+        helper.reconcile_motor_positions([0.0] * 4, (0.0, 0.0, 0.0), from_checkpoint=False)
+        self.assertTrue(helper.is_uncertain())
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+        helper.reconcile_motor_positions([float('nan'), 0.0, 0.0, 0.0], (0.0, 0.0, 0.0), from_checkpoint=False)
+        self.assertTrue(helper.is_uncertain())
+        helper.discard_after_ex(None, 0.0, mark_uncertain=False)
+        self.assertTrue(helper.is_uncertain())
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
+        self.assertFalse(helper.is_uncertain())
+
         # Moving under M666 F0 MUST continue tracking physical coils and feed cleanly into F1.
         kin.toolhead.get_position.return_value = (150.0, 150.0, 220.0)
         gcmd_f0 = Mock()
@@ -514,7 +544,8 @@ class WinchFlexHelperTests(unittest.TestCase):
         self.assertGreater(helper.get_spool_summary(3)[2], 0)
         self.assertLess(helper.get_spool_summary(3)[0], helper.get_spool_summary(3)[1])
 
-        # Shutdown sets HP_PHYSICS_FLAG_UNCERTAIN and clears homing flag; WINCH_RESET_SPOOL_HISTORY clears it.
+        # Shutdown sets HP_PHYSICS_FLAG_UNCERTAIN and clears homing flag; ordinary home() keeps it sticky;
+        # WINCH_RESET_SPOOL_HISTORY clears it.
         kin._homing_in_progress = True
         kin.printer = Mock()
         kin.printer.lookup_object.return_value = None
@@ -524,6 +555,8 @@ class WinchFlexHelperTests(unittest.TestCase):
         status_shut = kin.get_status(0.0)['spool_history']
         self.assertTrue(status_shut['uncertain'])
         self.assertTrue(status_shut['tracked'])
+        kin.home(homing_state)
+        self.assertTrue(kin.get_status(0.0)['spool_history']['uncertain'])
         kin.cmd_WINCH_RESET_SPOOL_HISTORY(Mock())
         self.assertFalse(kin.get_status(0.0)['spool_history']['uncertain'])
 
@@ -659,7 +692,7 @@ class WinchFlexHelperTests(unittest.TestCase):
         self.assertEqual(helper.get_spool_summary(0), before_sh_spec)
         helper.set_shaper(None)
 
-        # Sub-knot discard_after_ex(tq, t_mid) interpolates smoothly with no uncertainty,
+        # Sub-knot discard_after_ex(tq, t_mid) interpolates smoothly without introducing uncertainty,
         # while uninterpolated discard_after(t_mid) flags uncertainty and shutdown always flags uncertainty.
         helper.reset_physics_state()
         tq2 = ffi.gc(lib.trapq_alloc(), lib.trapq_free)
@@ -684,6 +717,9 @@ class WinchFlexHelperTests(unittest.TestCase):
         helper.discard_after(1.357)
         self.assertTrue(helper.is_uncertain())
 
+        # Note: discard_after at an exact knot preserves sticky uncertainty if already set!
+        helper.discard_after_ex(tq2, 1.0, mark_uncertain=False)
+        self.assertTrue(helper.is_uncertain())
         helper.reset_physics_state()
         helper.prepare_flush(tq2, 2.5, 0.0)
         helper.discard_after(1.0)

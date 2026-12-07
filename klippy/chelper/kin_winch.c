@@ -1636,15 +1636,19 @@ winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_
     double rest[WINCH_MAX_ANCHORS], omr[WINCH_MAX_ANCHORS];
     evaluate_payout_with_state(wf, x, y, z, distances, flex, NULL, &next, rest, omr);
     int tracked = is_spool_history_tracked(wf);
-    int all_valid = tracked;
+    int all_valid = 1;
     for (int i = 0; i < n; ++i) {
         double enc_mm = motor_position_to_relative_payout(wf, i, motor_pos[i]);
+        if (!isfinite(enc_mm)) {
+            all_valid = 0;
+            continue;
+        }
         if (tracked) {
-            if (isfinite(enc_mm) && isfinite(omr[i]))
+            if (isfinite(omr[i]))
                 (void)hp_spool_commit_enc(&next.spool[i], enc_mm, omr[i]);
             else
                 all_valid = 0;
-        } else if (isfinite(enc_mm)) {
+        } else {
             if (fabs(enc_mm - next.spool[i].rest_mm) > 0.0 || next.spool[i].count > 0u) {
                 next.spool[i].count = 0u;
                 hp_physics_state_set_uncertain(&next, 1);
@@ -1653,8 +1657,9 @@ winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_
             next.spool[i].rest_mm = enc_mm;
         }
     }
-    if (all_valid)
-        hp_physics_state_set_uncertain(&next, 0);
+    /* Never clear pre-existing uncertainty on endpoint reconciliation; only mark on missing data. */
+    if (!all_valid)
+        hp_physics_state_set_uncertain(&next, 1);
     wf->physics_state = next;
     reset_timeline_cache(wf);
 }
@@ -1699,6 +1704,7 @@ winch_flex_discard_after_ex(struct winch_flex *wf, struct trapq *tq,
         return;
     int n = wf->num_anchors;
     int did_truncate = 0;
+    int was_uncertain = (wf->physics_state.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN) ? 1 : 0;
     double base_t = wf->timeline_base_time;
     if (wf->timeline_count > 0 && wf->timeline_times && wf->timeline_spools) {
         int keep = 0;
@@ -1741,7 +1747,7 @@ winch_flex_discard_after_ex(struct winch_flex *wf, struct trapq *tq,
             }
         }
     }
-    if (mark_uncertain)
+    if (was_uncertain || mark_uncertain)
         hp_physics_state_set_uncertain(&wf->physics_state, 1);
     hp_physics_state_set_spool_active(
         &wf->physics_state, is_spool_history_tracked(wf) ? 1 : 0);
@@ -1842,13 +1848,26 @@ winch_flex_set_spool_params(struct winch_flex *wf, int index,
     }
     int active = is_spool_history_tracked(wf) ? 1 : 0;
     if (wf->timeline_count == 0
+        && !(wf->physics_state.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN)
         && wf->physics_state.spool[index].count == 0u
         && wf->physics_state.spool[index].enc_mm == 0.
         && wf->physics_state.spool[index].rest_mm == 0.) {
         hp_spool_axis_init(&wf->physics_state.spool[index], wf->omr_init[index], active);
+    }
+    if (wf->timeline_count == 0
+        && !(wf->checkpoint_state.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN)
+        && wf->checkpoint_state.spool[index].count == 0u
+        && wf->checkpoint_state.spool[index].enc_mm == 0.
+        && wf->checkpoint_state.spool[index].rest_mm == 0.) {
         hp_spool_axis_init(&wf->checkpoint_state.spool[index], wf->omr_init[index], active);
-        if (wf->has_timeline_base)
-            hp_spool_axis_init(&wf->timeline_base_state.spool[index], wf->omr_init[index], active);
+    }
+    if (wf->timeline_count == 0
+        && wf->has_timeline_base
+        && !(wf->timeline_base_state.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN)
+        && wf->timeline_base_state.spool[index].count == 0u
+        && wf->timeline_base_state.spool[index].enc_mm == 0.
+        && wf->timeline_base_state.spool[index].rest_mm == 0.) {
+        hp_spool_axis_init(&wf->timeline_base_state.spool[index], wf->omr_init[index], active);
     }
     if (fabs(k2) <= 1e-12 || steps_per_mm <= 0.)
         return;
