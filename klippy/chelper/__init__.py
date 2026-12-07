@@ -170,6 +170,8 @@ defs_kin_winch = """
         double spool_flattening, int strained_spool_storage);
     void winch_flex_set_swivels(struct winch_flex *wf, const double *radii,
         const double *axes, const double *home_tension);
+    int winch_flex_set_initial_storage_tension(struct winch_flex *wf,
+        const double *initial_storage_tension);
     void winch_flex_set_spool_params(struct winch_flex *wf, int index,
         double rotation_distance, double steps_per_rotation);
     void winch_flex_calc_arrays(struct winch_flex *wf, double x, double y,

@@ -80,11 +80,13 @@ struct winch_flex {
     // direction the line travels as it enters. Anchors are then the entry points.
     double pulley_radius[WINCH_MAX_ANCHORS];
     struct coord swivel_axis[WINCH_MAX_ANCHORS];
-    // Direction-total tension in each line when the motors were zeroed at the origin
+    // Direction-total tension in each line when the motors were zeroed at the origin (G5)
     double home_tension[WINCH_MAX_ANCHORS];
+    // Direction-total tension at which prewound material on each drum was stored (S6; default 0 N)
+    double initial_storage_tension[WINCH_MAX_ANCHORS];
     // Stretch present at the origin because of home_tension
     double home_flex[WINCH_MAX_ANCHORS];
-    // Initial spool (1 - rho) at encoder zero (M666 T / (U * N))
+    // Initial spool (1 - rho) at encoder zero (initial_storage_tension / (U * N))
     double omr_init[WINCH_MAX_ANCHORS];
     // History-dependent physics state, homing checkpoint, and immutable flush timeline
     hp_physics_state physics_state;
@@ -1237,9 +1239,29 @@ static void
 compute_omr_init_all(struct winch_flex *wf)
 {
     for (int i = 0; i < wf->num_anchors; ++i) {
-        double omr0 = axis_omr(wf, i, wf->home_tension[i], 0);
+        double omr0 = axis_omr(wf, i, wf->initial_storage_tension[i], 0);
         wf->omr_init[i] = isfinite(omr0) ? hp_spool_clamp_omr(omr0) : 0.;
     }
+}
+
+static int
+has_accumulated_physical_history(const struct winch_flex *wf)
+{
+    if (!wf)
+        return 0;
+    if (wf->timeline_count > 0 || wf->has_timeline_horizon)
+        return 1;
+    for (int i = 0; i < wf->num_anchors; ++i) {
+        if (wf->physics_state.spool[i].count > 0u
+            || fabs(wf->physics_state.spool[i].enc_mm) > 1e-6
+            || fabs(wf->physics_state.spool[i].rest_mm) > 1e-6
+            || wf->checkpoint_state.spool[i].count > 0u
+            || fabs(wf->checkpoint_state.spool[i].enc_mm) > 1e-6
+            || fabs(wf->checkpoint_state.spool[i].rest_mm) > 1e-6) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void
@@ -1272,7 +1294,7 @@ init_home_physics_states(struct winch_flex *wf)
 }
 
 static void
-recalc_origin(struct winch_flex *wf)
+recalc_origin_geometry(struct winch_flex *wf)
 {
     int num = wf->num_anchors;
     if (num <= 0)
@@ -1287,6 +1309,15 @@ recalc_origin(struct winch_flex *wf)
         wf->home_flex[i] = spring_k > 0.
             ? hp_span_extension(wf->home_tension[i], spring_k, ma, wf->lines_per_axis[i]) : 0.;
     }
+}
+
+static void
+recalc_origin(struct winch_flex *wf)
+{
+    int num = wf->num_anchors;
+    if (num <= 0)
+        return;
+    recalc_origin_geometry(wf);
     init_home_physics_states(wf);
 }
 
@@ -1797,7 +1828,61 @@ winch_flex_set_swivels(struct winch_flex *wf, const double *radii,
         wf->swivel_axis[i].z = n > 0. ? az / n : 0.;
         wf->home_tension[i] = home_tension[i];
     }
-    recalc_origin(wf);
+    /* G5 home_tension / swivels change home_flex & origin geometry only; never wipe or invalidate S5/S6 storage. */
+    recalc_origin_geometry(wf);
+}
+
+int __visible
+winch_flex_set_initial_storage_tension(struct winch_flex *wf,
+                                       const double *initial_storage_tension)
+{
+    if (!wf)
+        return 0;
+    if (wf->num_anchors <= 0)
+        return 1;
+    int changed = 0;
+    for (int i = 0; i < wf->num_anchors; ++i) {
+        double val = initial_storage_tension ? initial_storage_tension[i] : 0.;
+        if (!isfinite(val) || val < 0.)
+            return 0;
+        if (val != wf->initial_storage_tension[i])
+            changed = 1;
+    }
+    if (!changed)
+        return 1;
+    for (int i = 0; i < wf->num_anchors; ++i)
+        wf->initial_storage_tension[i] = initial_storage_tension ? initial_storage_tension[i] : 0.;
+    compute_omr_init_all(wf);
+    int mark_uncertain = is_spool_history_tracked(wf) && has_accumulated_physical_history(wf);
+    for (int i = 0; i < wf->num_anchors; ++i) {
+        double omr0 = wf->omr_init[i];
+        double rho0 = 1.0 - omr0;
+        wf->physics_state.spool[i].omr_init = omr0;
+        wf->physics_state.spool[i].rho_init = rho0;
+        wf->checkpoint_state.spool[i].omr_init = omr0;
+        wf->checkpoint_state.spool[i].rho_init = rho0;
+        if (wf->has_timeline_base) {
+            wf->timeline_base_state.spool[i].omr_init = omr0;
+            wf->timeline_base_state.spool[i].rho_init = rho0;
+        }
+    }
+    if (wf->timeline_spools && wf->timeline_count > 0) {
+        size_t n = (size_t)wf->num_anchors;
+        for (int k = 0; k < wf->timeline_count; ++k) {
+            for (int i = 0; i < wf->num_anchors; ++i) {
+                hp_spool_axis_state *sp = &wf->timeline_spools[(size_t)k * n + (size_t)i];
+                sp->omr_init = wf->omr_init[i];
+                sp->rho_init = 1.0 - wf->omr_init[i];
+            }
+        }
+    }
+    if (mark_uncertain) {
+        hp_physics_state_set_uncertain(&wf->physics_state, 1);
+        hp_physics_state_set_uncertain(&wf->checkpoint_state, 1);
+        if (wf->has_timeline_base)
+            hp_physics_state_set_uncertain(&wf->timeline_base_state, 1);
+    }
+    return 1;
 }
 
 static void
@@ -1836,7 +1921,7 @@ winch_flex_set_spool_params(struct winch_flex *wf, int index,
     wf->k2[index] = k2;
     wf->k0[index] = 0.;
     wf->use_constant_spool_model[index] = 1;
-    double omr0 = axis_omr(wf, index, wf->home_tension[index], 0);
+    double omr0 = axis_omr(wf, index, wf->initial_storage_tension[index], 0);
     wf->omr_init[index] = isfinite(omr0) ? hp_spool_clamp_omr(omr0) : 0.;
     wf->physics_state.spool[index].omr_init = wf->omr_init[index];
     wf->physics_state.spool[index].rho_init = 1.0 - wf->omr_init[index];
@@ -1940,6 +2025,7 @@ winch_flex_configure(struct winch_flex *wf,
         else
           wf->mechanical_advantage[i] = 1;
         wf->lines_per_axis[i] = lines_per_axis ? lines_per_axis[i] : 1;
+        wf->initial_storage_tension[i] = 0.;
         set_default_spool_params(wf, i);
     }
     for (int i = num_anchors; i < WINCH_MAX_ANCHORS; ++i) {
@@ -1951,6 +2037,8 @@ winch_flex_configure(struct winch_flex *wf,
         wf->guy_wires[i] = 0.;
         wf->mechanical_advantage[i] = 1;
         wf->lines_per_axis[i] = 1;
+        wf->home_tension[i] = 0.;
+        wf->initial_storage_tension[i] = 0.;
         set_default_spool_params(wf, i);
     }
     if (wf->flex_compensation_algorithm < WINCH_FORCE_ALGO_TIKHONOV

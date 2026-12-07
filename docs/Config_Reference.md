@@ -761,9 +761,10 @@ winch_guy_wire_lengths:
 #   The default is 0 for each anchor.
 winch_home_tension:
 #   Optional tension, in Newtons, in the lines towards each anchor when
-#   the motor positions were zeroed at the origin. Flex compensation then
-#   only adds the stretch beyond it, instead of tensioning the lines
-#   from slack. The default is 0 for each anchor.
+#   the motor positions were zeroed at the origin (G5). Flex compensation
+#   then only adds the stretch beyond it, instead of tensioning the lines
+#   from slack. Independent of winch_initial_storage_tension. The default
+#   is 0 for each anchor.
 winch_buildup_factor:
 #   Optional spool buildup factor for the whole machine.
 #   This is the change in spool radius, in millimeters, per millimeter
@@ -779,11 +780,19 @@ winch_spool_flattening:
 #   with winch_buildup_factor. The default is 0.
 winch_strained_spool_storage:
 #   Optional. Set to true if line keeps the stretch it was wound with
-#   on the spool (T/winch_spring_constant). Both this and
-#   winch_spool_flattening assume that the line on the spool was wound
-#   at the tension it is paid out with. Only used by flex
-#   compensation, and cannot be combined with winch_buildup_factor.
-#   The default is false.
+#   on the spool (T/winch_spring_constant). Together with
+#   winch_spool_flattening, tracked moves maintain LIFO coil winding
+#   history over the winch_initial_storage_tension baseline. Only used
+#   for payout compensation when flex is active, and cannot be combined
+#   with winch_buildup_factor. The default is false.
+winch_initial_storage_tension:
+#   Optional direction-total tension, in Newtons per anchor, at which
+#   prewound material on the drums was stored before tracked motion (S6).
+#   Converted to per-strand tension via
+#   winch_mechanical_advantage * winch_lines_per_axis. Independent of
+#   winch_home_tension; changing winch_home_tension preserves tracked
+#   winding history. You may omit this (default 0 N for each anchor),
+#   supply an estimate, or call WINCH_RESET_SPOOL_HISTORY [TENSION=...].
 winch_mechanical_advantage:
 #   Optional mechanical advantage for each anchor.
 #   If the winch force is geared by winding the line back and forth to the

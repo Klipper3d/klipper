@@ -25,15 +25,21 @@
  *      preserving all stored coils, material deficit (rest_mm - enc_mm), and
  *      any existing HP_PHYSICS_FLAG_UNCERTAIN.
  *   5. Parameter updates, motion reconciliation & interruption: compatible or
- *      identical parameter updates preserve state; storage-law, step-scale,
- *      or axis-count updates after accumulated motion preserve coils and mark
- *      HP_PHYSICS_FLAG_UNCERTAIN; reconciliation/interruption keeps
- *      HP_PHYSICS_FLAG_UNCERTAIN sticky.
+ *      identical parameter updates (including G5 home-span tension M666 T /
+ *      winch_home_tension) preserve coils and uncertainty without invalidation;
+ *      S6 initial storage tension (M666 Z / winch_initial_storage_tension),
+ *      K/V/Q, S with V1, step-scale, or axis-count changes after accumulated
+ *      motion preserve coils and mark HP_PHYSICS_FLAG_UNCERTAIN;
+ *      reconciliation/interruption keeps HP_PHYSICS_FLAG_UNCERTAIN sticky.
+ *      Unknown storage history (HP_PHYSICS_FLAG_UNCERTAIN) is advisory and
+ *      must never block torque mode, homing, calibration, or printing.
  *   6. Explicit physical storage init (ONLY M666 D1 / WINCH_RESET_SPOOL_HISTORY,
  *      under the documented physical precondition that the machine is at
- *      standstill and all drums hold uniform prewound material at M666 T /
- *      winch_home_tension): resets coil stacks to baseline and clears
- *      HP_PHYSICS_FLAG_UNCERTAIN.
+ *      standstill and all drums hold uniform prewound material at the
+ *      optional S6 M666 Z / winch_initial_storage_tension baseline, default 0 N):
+ *      resets coil stacks to baseline and clears HP_PHYSICS_FLAG_UNCERTAIN.
+ *      Users may also skip initialization, supply an estimate, or establish
+ *      coils through controlled winding.
  */
 
 #ifndef HP_PHYSICS_MAX_AXES

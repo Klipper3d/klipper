@@ -76,10 +76,17 @@ class WinchFlexHelper:
             self.lines_per_axis = list(config.getintlist(
                 'winch_lines_per_axis', tuple(1 for _ in range(self.num)),
                 count=self.num))
-            # Direction-total tension when the motors were zeroed at the origin
+            # Direction-total tension when the motors were zeroed at the origin (G5)
             self.home_tension = list(config.getfloatlist(
                 'winch_home_tension', tuple(0. for _ in range(self.num)),
                 count=self.num))
+            # Optional direction-total tension at which prewound drum material was stored (S6; default 0 N)
+            self.initial_storage_tension = list(config.getfloatlist(
+                'winch_initial_storage_tension', tuple(0. for _ in range(self.num)),
+                count=self.num))
+            if any(not math.isfinite(val) or val < 0. for val in self.initial_storage_tension):
+                raise config.error(
+                    "winch_initial_storage_tension must contain finite values >= 0")
         else:
             self.min_force = []
             self.max_force = []
@@ -87,6 +94,7 @@ class WinchFlexHelper:
             self.mechanical_advantage = []
             self.lines_per_axis = []
             self.home_tension = []
+            self.initial_storage_tension = []
         algo_choices = list(self.ALGORITHMS.keys())
         self.flex_compensation_algorithm_name = config.getchoice(
             'flex_compensation_algorithm', algo_choices, default='qp')
@@ -116,8 +124,23 @@ class WinchFlexHelper:
             self.ffi_main.new("double[]", [
                 float(c) for axis in self._swivel_axes for c in axis]),
             self.ffi_main.new("double[]", self.home_tension))
+        self.set_initial_storage_tension(self.initial_storage_tension)
         self.origin_distances = tuple(self.calc_arrays((0., 0., 0.))[0])
         self.set_anchor_mode(self.anchor_mode)
+
+    def set_initial_storage_tension(self, values):
+        parsed = [float(v) for v in values]
+        if len(parsed) != self.num:
+            raise ValueError(
+                f"Expected {self.num} initial storage tensions, got {len(parsed)}")
+        if any(not math.isfinite(val) or val < 0. for val in parsed):
+            raise ValueError("Initial storage tensions must be finite and >= 0")
+        self.initial_storage_tension = parsed
+        if not self.ptr or self.ffi_lib is None or not self.num:
+            return
+        if not self.ffi_lib.winch_flex_set_initial_storage_tension(
+                self.ptr, self.ffi_main.new("double[]", self.initial_storage_tension)):
+            raise ValueError("Unable to configure initial storage tension")
 
     def set_anchor_mode(self, mode):
         if mode not in self.ANCHOR_MODE_NAMES or (mode == 3 and self.num != 8):
@@ -355,8 +378,8 @@ class WinchKinematics:
             desc="Toggle winch flex compensation. Use M666 F0/F1.")
         gcode.register_command(
             'WINCH_RESET_SPOOL_HISTORY', self.cmd_WINCH_RESET_SPOOL_HISTORY,
-            desc=("Explicitly initialize spool winding history to uniform winch_home_tension baseline "
-                  "and clear uncertainty (requires standstill with physically uniform drums)."))
+            desc=("Explicitly initialize spool winding history to winch_initial_storage_tension "
+                  "(default 0 N; optional TENSION=...) and clear uncertainty at standstill."))
         flex_ptr = self.flex_helper.get_ptr()
         if not flex_ptr:
             raise config.error("Failed to initialise winch flex helper")
@@ -537,6 +560,7 @@ class WinchKinematics:
                 'tracked': self.flex_helper.is_spool_tracked(),
                 'compensated': self.flex_helper.is_active(),
                 'uncertain': self.flex_helper.is_uncertain(),
+                'initial_storage_tension': list(self.flex_helper.initial_storage_tension),
                 'axes': axes,
             },
         }
@@ -545,9 +569,24 @@ class WinchKinematics:
         """Explicitly initialize spool winding history to uniform baseline and clear uncertainty.
 
         Physical precondition: the machine is at standstill and all drums physically hold
-        uniform prewound material at the configured winch_home_tension baseline.
+        uniform prewound material at the configured winch_initial_storage_tension baseline
+        (default 0 N, independent of winch_home_tension), or at the optional TENSION= estimate.
         """
         self.toolhead.wait_moves()
+        raw_tension = gcmd.get('TENSION', None)
+        if isinstance(raw_tension, str) and raw_tension.strip():
+            try:
+                parsed = [float(part.strip()) for part in raw_tension.split(',')]
+            except ValueError as exc:
+                raise gcmd.error(f"Invalid TENSION value: {exc}")
+            if len(parsed) == 1:
+                parsed = parsed * self.flex_helper.num
+            if len(parsed) != self.flex_helper.num or any(
+                    not math.isfinite(val) or val < 0. for val in parsed):
+                raise gcmd.error(
+                    "TENSION must contain 1 or %d finite values >= 0"
+                    % (self.flex_helper.num,))
+            self.flex_helper.set_initial_storage_tension(parsed)
         current_pos = list(self.toolhead.get_position())
         self.flex_helper.reset_physics_state()
         if len(current_pos) >= 3:

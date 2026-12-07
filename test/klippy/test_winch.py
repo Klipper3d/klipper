@@ -67,7 +67,7 @@ class WinchFlexHelperTests(unittest.TestCase):
                      mechanical_advantage=None, lines_per_axis=None,
                      attachments=None, algorithm='qp', ignore_pretension=False, anchor_mode='none',
                      spool_flattening=0.0, strained_spool_storage=False,
-                     home_tension=None):
+                     home_tension=None, initial_storage_tension=None):
         num = len(anchors)
         if attachments is None:
             attachments = [(0.0, 0.0, 0.0)] * num
@@ -98,6 +98,8 @@ class WinchFlexHelperTests(unittest.TestCase):
             options['winch_lines_per_axis'] = int_list_str(lines_per_axis)
         if home_tension is not None:
             options['winch_home_tension'] = list_str(home_tension)
+        if initial_storage_tension is not None:
+            options['winch_initial_storage_tension'] = list_str(initial_storage_tension)
         cfg['printer'] = options
         wrapper = configfile.ConfigWrapper(DummyPrinter(), cfg, {}, 'printer')
         return WinchFlexHelper(tuple(anchors), tuple(attachments), wrapper)
@@ -296,12 +298,17 @@ class WinchFlexHelperTests(unittest.TestCase):
             FOUR_ANCHORS_DEFAULT, home_tension=[force] * 4, **kwargs)
         stored_preloaded = self.build_helper(
             FOUR_ANCHORS_DEFAULT, spool_flattening=.015,
+            strained_spool_storage=True, home_tension=[force] * 4,
+            initial_storage_tension=[force] * 4, **kwargs)
+        # Deliberate G5 != S6 regression: home_tension=20 N (G5) while initial_storage_tension omitted -> default 0 N (S6)!
+        stored_decoupled_default = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, spool_flattening=.015,
             strained_spool_storage=True, home_tension=[force] * 4, **kwargs)
         plain_zero = self.build_helper(FOUR_ANCHORS_DEFAULT, **kwargs)
         stored_zero = self.build_helper(
             FOUR_ANCHORS_DEFAULT, spool_flattening=.015,
             strained_spool_storage=True, **kwargs)
-        for helper in (plain_preloaded, stored_preloaded, plain_zero, stored_zero):
+        for helper in (plain_preloaded, stored_preloaded, stored_decoupled_default, plain_zero, stored_zero):
             helper.set_active(True)
             for i, u in enumerate(ma):
                 helper.set_spool_params(i, 2. * math.pi * radius / u, 3200.)
@@ -309,16 +316,21 @@ class WinchFlexHelperTests(unittest.TestCase):
         for pos in ((0.0, 0.0, 0.0), (300.0, -200.0, 50.0), (-500., 400., 600.)):
             distances, flex_pre = plain_preloaded.calc_arrays(pos)
             _, stored_pre_flex = stored_preloaded.calc_arrays(pos)
+            _, stored_dec_flex = stored_decoupled_default.calc_arrays(pos)
             _, flex_zero = plain_zero.calc_arrays(pos)
             _, stored_zero_flex = stored_zero.calc_arrays(pos)
-            for i, (d_pre, f_pre, d_zero, f_zero, g0) in enumerate(zip(
-                    stored_pre_flex, flex_pre, stored_zero_flex, flex_zero, home_d)):
+            for i, (d_pre, d_dec, f_pre, d_zero, f_zero, g0) in enumerate(zip(
+                    stored_pre_flex, stored_dec_flex, flex_pre, stored_zero_flex, flex_zero, home_d)):
                 tension = force / (ma[i] * n[i])
                 sink = .015 * tension / radius ** 2
                 payout_factor = (1. + tension / spring) / (1. - sink)
                 rest_pre = distances[i] - g0 + f_pre
                 self.assertAlmostEqual(rest_pre + d_pre - f_pre, rest_pre * payout_factor, places=9)
-                # Under S6 with home_tension=0, unwinding (>0) draws base rho_init=1 while winding (<0) stores at payout_factor.
+                # With home_tension=force (G5) and omitted initial_storage_tension (default 0 N, S6),
+                # elastic stretch still uses f_pre while unwind draws rho_init=1 (0 storage on unwind).
+                expected_dec_factor = 1.0 if rest_pre >= 0. else payout_factor
+                self.assertAlmostEqual(rest_pre + d_dec - f_pre, rest_pre * expected_dec_factor, places=9)
+                # Under S6 with home_tension=0 and initial_storage_tension=0, unwinding (>0) draws rho_init=1.
                 rest_zero = distances[i] - g0 + f_zero
                 expected_zero_factor = 1.0 if rest_zero >= 0. else payout_factor
                 self.assertAlmostEqual(rest_zero + d_zero - f_zero, rest_zero * expected_zero_factor, places=9)
@@ -334,7 +346,9 @@ class WinchFlexHelperTests(unittest.TestCase):
                         dict(buildup_factor=.007, strained_spool_storage=True),
                         dict(spool_flattening=float('nan')),
                         dict(spring=0., strained_spool_storage=True),
-                        dict(spring=float('inf'), spool_flattening=.015)):
+                        dict(spring=float('inf'), spool_flattening=.015),
+                        dict(initial_storage_tension=[-1.0] * 4),
+                        dict(initial_storage_tension=[float('nan')] * 4)):
             with self.assertRaises(configfile.error):
                 self.build_helper(FOUR_ANCHORS_DEFAULT, **options)
 
@@ -347,7 +361,7 @@ class WinchFlexHelperTests(unittest.TestCase):
             min_force=[12.0] * 4, max_force=[120.0] * 4,
             mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy,
             spool_flattening=.030, strained_spool_storage=True,
-            home_tension=[20.0] * 4)
+            home_tension=[35.0] * 4, initial_storage_tension=[15.0] * 4)
         helper.set_active(True)
         for i, u in enumerate(ma):
             helper.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
@@ -633,7 +647,7 @@ class WinchFlexHelperTests(unittest.TestCase):
             min_force=[12.0] * 4, max_force=[120.0] * 4,
             mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy,
             spool_flattening=.030, strained_spool_storage=True,
-            home_tension=[20.0] * 4)
+            home_tension=[35.0] * 4, initial_storage_tension=[15.0] * 4)
         helper_ref_sh.set_active(True)
         for i, u in enumerate(ma):
             helper_ref_sh.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
@@ -679,13 +693,14 @@ class WinchFlexHelperTests(unittest.TestCase):
             min_force=[12.0] * 4, max_force=[120.0] * 4,
             mechanical_advantage=ma, lines_per_axis=n, guy_wires=guy,
             spool_flattening=.030, strained_spool_storage=True,
-            home_tension=[20.0] * 4)
+            home_tension=[35.0] * 4, initial_storage_tension=[15.0] * 4)
         helper_unshaped.set_active(True)
         for i, u in enumerate(ma):
             helper_unshaped.set_spool_params(i, 2. * math.pi * radius / u, steps_per_rev)
         helper_unshaped.prepare_flush(tq_sh, 3.1, 0.0)
         # Shaped rounding at x=180 winds less than unshaped sharp corner -> distinct rest/enc state, zero uncertainty.
-        self.assertNotAlmostEqual(helper.get_spool_summary(3)[0], helper_unshaped.get_spool_summary(3)[0], delta=1e-4)
+        self.assertNotAlmostEqual(helper.get_spool_summary(2)[0], helper_unshaped.get_spool_summary(2)[0], delta=1e-4)
+        self.assertNotAlmostEqual(helper.get_spool_summary(3)[0], helper_unshaped.get_spool_summary(3)[0], delta=5e-5)
         self.assertFalse(helper.is_uncertain())
         before_sh_spec = helper.get_spool_summary(0)
         _ = lib.itersolve_calc_position_from_coord(shaper_sk, 200.0, -100.0, 50.0)
@@ -734,6 +749,55 @@ class WinchFlexHelperTests(unittest.TestCase):
             self.assertAlmostEqual(a[0], b[0], delta=1e-12)
             self.assertAlmostEqual(a[1], b[1], delta=1e-12)
             self.assertEqual(a[2], b[2])
+
+        # G5 vs S6 separation and non-blocking uncertainty:
+        # (a) Updating G5 home_tension via winch_flex_set_swivels after winding must NOT wipe coils or mark uncertain!
+        pre_g5 = [helper.get_spool_summary(i) for i in range(4)]
+        self.assertGreater(max(c for _, _, c in pre_g5), 0)
+        self.assertFalse(helper.is_uncertain())
+        swivel_r = ffi.new('double[]', [0.0] * 4)
+        swivel_a = ffi.new('double[]', [0.0] * 12)
+        lib.winch_flex_set_swivels(helper.ptr, swivel_r, swivel_a, ffi.new('double[]', [55.0] * 4))
+        self.assertFalse(helper.is_uncertain())
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], pre_g5)
+        lib.winch_flex_set_swivels(helper.ptr, swivel_r, swivel_a, ffi.new('double[]', [35.0] * 4))
+
+        # (b) Resending identical S6 initial_storage_tension is a no-op; changing it after motion preserves coils & sets uncertain.
+        helper.set_initial_storage_tension([15.0] * 4)
+        self.assertFalse(helper.is_uncertain())
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], pre_g5)
+        helper.set_initial_storage_tension([25.0] * 4)
+        self.assertTrue(helper.is_uncertain())
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], pre_g5)
+        self.assertEqual(kin.get_status(0.0)['spool_history']['initial_storage_tension'], [25.0] * 4)
+
+        # (c) Unknown storage history (is_uncertain() == True) MUST NOT block normal operation!
+        fake_move = Mock()
+        fake_move.end_pos = (100.0, -80.0, 60.0)
+        kin.check_move(fake_move)
+        _ = helper.calc_arrays((100.0, -80.0, 60.0))
+        _ = lib.itersolve_calc_position_from_coord(steppers[0], 100.0, -80.0, 60.0)
+        kin.home(homing_state)
+        self.assertTrue(helper.is_uncertain())
+        kin.set_position([10.0, 10.0, 10.0], "xyz")
+        self.assertTrue(helper.is_uncertain())
+        helper.prepare_flush(tq_ref, 1.0, 0.0)
+        self.assertTrue(helper.is_uncertain())
+
+        # (d) WINCH_RESET_SPOOL_HISTORY accepts optional TENSION= estimate and clears coils & uncertainty.
+        kin.toolhead.get_position.return_value = (0.0, 0.0, 0.0)
+        gcmd_t = Mock()
+        gcmd_t.get.side_effect = lambda key, default=None: '12.5' if key == 'TENSION' else default
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(gcmd_t)
+        self.assertFalse(helper.is_uncertain())
+        self.assertEqual(kin.get_status(0.0)['spool_history']['initial_storage_tension'], [12.5] * 4)
+        self.assertEqual([helper.get_spool_summary(i) for i in range(4)], [(0.0, 0.0, 0)] * 4)
+        out_unwind_12 = helper.calc_arrays((0.0, 0.0, -50.0))[1][3]
+        gcmd_t0 = Mock()
+        gcmd_t0.get.side_effect = lambda key, default=None: '0.0' if key == 'TENSION' else default
+        kin.cmd_WINCH_RESET_SPOOL_HISTORY(gcmd_t0)
+        out_unwind_0 = helper.calc_arrays((0.0, 0.0, -50.0))[1][3]
+        self.assertGreater(abs(out_unwind_12 - out_unwind_0), 0.001)
 
     def line_forces(self, helper, pos, spring, guy_wire):
         distances, flex = helper.calc_arrays(pos)
