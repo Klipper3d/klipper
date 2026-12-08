@@ -732,8 +732,11 @@ winch_spring_constant:
 #   A rough approximation for Garda 1.1 mm line is 20000.0 N.
 #   The default is 0.
 winch_min_force:
-#   Minimum permitted force per anchor in Newton. Provide one value
-#   per defined anchor (comma separated).
+#   Algorithm-dependent pretension parameter, in Newtons per anchor.
+#   Tikhonov: soft pretension target. Forces below this value are
+#   valid and intentional.
+#   QP: hard lower bound.
+#   Provide one value per defined anchor (comma separated).
 #   A machine with only one high anchor should typically set this to
 #   9.81 x mover_weight (in kg) on that high anchor
 #   (plus extra pretension if desired).
@@ -809,11 +812,14 @@ winch_lines_per_axis:
 #   so each one is stretched less. Only used by flex compensation.
 #   The default is 1 for each anchor.
 flex_compensation_algorithm:
-#   Solver used when computing how much force is required to counteract
-#   gravity and pretension. Choices are 'tikhonov' and 'qp'.
-#   Both algorithms will respect the max/min limits at all times and
-#   compute the same forces most of the time.
-#   They behave differently near the outskirts of the build volume.
+#   'tikhonov': prioritizes smooth, low cable forces and approximate
+#   wrench equilibrium. Minimum force is a soft pretension target.
+#
+#   'qp': enforces configured minimum and maximum force bounds
+#   while minimizing wrench residual and force magnitude.
+#
+#   In addition to different treatment of the min limit, they
+#   behave differently near the outskirts of the build volume.
 #
 #   'tikhonov' will treat force equilibrium (perfect gravity/pretension counteraction)
 #   as a "best-effort target", prioritizing making the resulting
