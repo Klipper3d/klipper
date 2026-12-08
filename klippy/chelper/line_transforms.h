@@ -20,6 +20,20 @@ hp_span_extension(hp_line_scalar direction_force, hp_line_scalar spring_rate,
     return direction_force / (spring_rate * reeving * reeving * parallel_lines);
 }
 
+// Total span extension combining L1 intrinsic rope stretch and L3 series
+// structural compliance (mm/N, effector-equivalent per unit direction force).
+// Structural compliance acts in series with the line and is never wound onto a spool (S4).
+static inline hp_line_scalar
+hp_total_span_extension(hp_line_scalar direction_force, hp_line_scalar spring_rate,
+                        hp_line_scalar reeving, hp_line_scalar parallel_lines,
+                        hp_line_scalar structural_compliance)
+{
+    hp_line_scalar rope_extension = (spring_rate > (hp_line_scalar)0)
+        ? hp_span_extension(direction_force, spring_rate, reeving, parallel_lines)
+        : (hp_line_scalar)0;
+    return rope_extension + direction_force * structural_compliance;
+}
+
 // Additional motor-side payout when wound rope is strained and the loaded
 // drum radius is smaller by the given fraction of its unloaded radius.
 static inline hp_line_scalar

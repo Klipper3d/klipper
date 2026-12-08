@@ -84,6 +84,8 @@ struct winch_flex {
     double home_tension[WINCH_MAX_ANCHORS];
     // Direction-total tension at which prewound material on each drum was stored (S6; default 0 N)
     double initial_storage_tension[WINCH_MAX_ANCHORS];
+    // L3 series structural compliance per axis in mm/N (frame, anchors, drives; default 0, never enters S4 spool storage)
+    double structural_compliance[WINCH_MAX_ANCHORS];
     // Stretch present at the origin because of home_tension
     double home_flex[WINCH_MAX_ANCHORS];
     // Initial spool (1 - rho) at encoder zero (initial_storage_tension / (U * N))
@@ -582,6 +584,24 @@ compute_static_forces(struct winch_flex *wf, const struct coord *pos,
 }
 
 static int
+has_structural_compliance(const struct winch_flex *wf)
+{
+    if (!wf)
+        return 0;
+    for (int i = 0; i < wf->num_anchors; ++i) {
+        if (wf->structural_compliance[i] > 0.)
+            return 1;
+    }
+    return 0;
+}
+
+static int
+has_span_compliance(const struct winch_flex *wf)
+{
+    return wf && ((wf->spring_constant > 0.) || has_structural_compliance(wf));
+}
+
+static int
 is_spool_history_tracked(const struct winch_flex *wf)
 {
     return wf && (wf->spring_constant > 0.)
@@ -670,8 +690,8 @@ evaluate_payout_with_state(struct winch_flex *wf, double x, double y, double z,
     compute_static_forces(wf, &pos, forces, wf->flex_compensation_algorithm);
     int spool_comp = is_spool_history_compensated(wf);
     for (int i = 0; i < num; ++i) {
-        // Without a spring constant there is no stretch to compensate
-        if (!(wf->spring_constant > 0.)) {
+        // Without a spring constant or structural compliance there is no stretch to compensate
+        if (!(wf->spring_constant > 0.) && !(wf->structural_compliance[i] > 0.)) {
             flex[i] = 0.;
             if (rest_out)
                 rest_out[i] = hp_relative_payout(distances[i], wf->distances_origin[i], 0.);
@@ -682,16 +702,17 @@ evaluate_payout_with_state(struct winch_flex *wf, double x, double y, double z,
         double spring_length = distances[i]*wf->mechanical_advantage[i] + wf->guy_wires[i];
         if (spring_length < EPSILON)
             spring_length = EPSILON;
-        double spring_k = wf->spring_constant / spring_length;
+        double spring_k = (wf->spring_constant > 0.) ? (wf->spring_constant / spring_length) : 0.;
         double ma = wf->mechanical_advantage[i];
         if (ma <= 0.)
             ma = 1.;
-        // Convert per-line stretch to effector distance; steps/mm includes MA.
-        double flex_span = wf->home_flex[i] - hp_span_extension(
-            forces[i], spring_k, ma, wf->lines_per_axis[i]);
+        // Convert per-line stretch (L1) plus series structural compliance (L3) to effector distance;
+        // steps/mm includes MA. Structural compliance never enters S4 spool storage (axis_omr).
+        double flex_span = wf->home_flex[i] - hp_total_span_extension(
+            forces[i], spring_k, ma, wf->lines_per_axis[i], wf->structural_compliance[i]);
         double unrouted_t = 0.;
         double tension = axis_strand_tension(wf, forces, routes, i, &unrouted_t);
-        if (routes && routes[i].count) {
+        if (routes && routes[i].count && wf->spring_constant > 0.) {
             flex_span -= (tension - unrouted_t) * wf->guy_wires[i] / (wf->spring_constant * ma);
         }
         double rest_payout = hp_relative_payout(distances[i], wf->distances_origin[i], flex_span);
@@ -723,7 +744,7 @@ evaluate_single_axis_with_spool(struct winch_flex *wf, int axis,
     struct coord exit;
     double d_axis = line_length(wf, axis, &pos, &exit);
     *distance_out = d_axis;
-    if (!wf->enabled || !(wf->spring_constant > 0.)) {
+    if (!wf->enabled || (!(wf->spring_constant > 0.) && !(wf->structural_compliance[axis] > 0.))) {
         *flex_out = 0.;
         return;
     }
@@ -736,9 +757,9 @@ evaluate_single_axis_with_spool(struct winch_flex *wf, int axis,
     double spring_length = d_axis * ma + wf->guy_wires[axis];
     if (spring_length < EPSILON)
         spring_length = EPSILON;
-    double spring_k = wf->spring_constant / spring_length;
-    double flex_span = wf->home_flex[axis] - hp_span_extension(
-        forces[axis], spring_k, ma, wf->lines_per_axis[axis]);
+    double spring_k = (wf->spring_constant > 0.) ? (wf->spring_constant / spring_length) : 0.;
+    double flex_span = wf->home_flex[axis] - hp_total_span_extension(
+        forces[axis], spring_k, ma, wf->lines_per_axis[axis], wf->structural_compliance[axis]);
     if (is_spool_history_compensated(wf) && spool_axis) {
         double rest_payout = hp_relative_payout(d_axis, wf->distances_origin[axis], flex_span);
         double omr_now = axis_omr(wf, axis, forces[axis], 0);
@@ -1307,9 +1328,10 @@ recalc_origin_geometry(struct winch_flex *wf)
         wf->distances_origin[i] = line_length(wf, i, &origin, &exit);
         double ma = wf->mechanical_advantage[i] > 0 ? wf->mechanical_advantage[i] : 1.;
         double spring_length = wf->distances_origin[i] * ma + wf->guy_wires[i];
-        double spring_k = wf->spring_constant / (spring_length > EPSILON ? spring_length : EPSILON);
-        wf->home_flex[i] = spring_k > 0.
-            ? hp_span_extension(wf->home_tension[i], spring_k, ma, wf->lines_per_axis[i]) : 0.;
+        double spring_k = (wf->spring_constant > 0.)
+            ? (wf->spring_constant / (spring_length > EPSILON ? spring_length : EPSILON)) : 0.;
+        wf->home_flex[i] = hp_total_span_extension(
+            wf->home_tension[i], spring_k, ma, wf->lines_per_axis[i], wf->structural_compliance[i]);
     }
 }
 
@@ -1636,7 +1658,7 @@ winch_flex_rebase_pose(struct winch_flex *wf, double x, double y, double z)
     double rest[WINCH_MAX_ANCHORS];
     evaluate_payout_with_state(wf, x, y, z, distances, flex, NULL,
                                &wf->physics_state, rest, NULL);
-    if (wf->enabled && wf->spring_constant > 0.)
+    if (wf->enabled && has_span_compliance(wf))
         (void)hp_physics_state_rebase_rest(&wf->physics_state, rest);
     else
         (void)hp_physics_state_rebase_enc(&wf->physics_state, rest);
@@ -1893,6 +1915,26 @@ winch_flex_set_initial_storage_tension(struct winch_flex *wf,
     return 1;
 }
 
+int __visible
+winch_flex_set_structural_compliance(struct winch_flex *wf,
+                                     const double *structural_compliance)
+{
+    if (!wf)
+        return 0;
+    if (wf->num_anchors <= 0)
+        return 1;
+    for (int i = 0; i < wf->num_anchors; ++i) {
+        double val = structural_compliance ? structural_compliance[i] : 0.;
+        if (!isfinite(val) || val < 0.)
+            return 0;
+    }
+    for (int i = 0; i < wf->num_anchors; ++i)
+        wf->structural_compliance[i] = structural_compliance ? structural_compliance[i] : 0.;
+    /* L3 structural compliance affects span flex / home_flex only; never wipe or invalidate S5/S6 storage. */
+    recalc_origin_geometry(wf);
+    return 1;
+}
+
 static void
 set_default_spool_params(struct winch_flex *wf, int idx)
 {
@@ -2034,6 +2076,7 @@ winch_flex_configure(struct winch_flex *wf,
           wf->mechanical_advantage[i] = 1;
         wf->lines_per_axis[i] = lines_per_axis ? lines_per_axis[i] : 1;
         wf->initial_storage_tension[i] = 0.;
+        wf->structural_compliance[i] = 0.;
         set_default_spool_params(wf, i);
     }
     for (int i = num_anchors; i < WINCH_MAX_ANCHORS; ++i) {
@@ -2047,6 +2090,7 @@ winch_flex_configure(struct winch_flex *wf,
         wf->lines_per_axis[i] = 1;
         wf->home_tension[i] = 0.;
         wf->initial_storage_tension[i] = 0.;
+        wf->structural_compliance[i] = 0.;
         set_default_spool_params(wf, i);
     }
     if (wf->flex_compensation_algorithm < WINCH_FORCE_ALGO_TIKHONOV
