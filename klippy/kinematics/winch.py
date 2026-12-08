@@ -87,6 +87,13 @@ class WinchFlexHelper:
             if any(not math.isfinite(val) or val < 0. for val in self.initial_storage_tension):
                 raise config.error(
                     "winch_initial_storage_tension must contain finite values >= 0")
+            # Optional L3 series structural compliance per axis in mm/N (default 0.0, never enters S4 spool storage)
+            self.structural_compliance = list(config.getfloatlist(
+                'winch_structural_compliance', tuple(0. for _ in range(self.num)),
+                count=self.num))
+            if any(not math.isfinite(val) or val < 0. for val in self.structural_compliance):
+                raise config.error(
+                    "winch_structural_compliance must contain finite values >= 0")
         else:
             self.min_force = []
             self.max_force = []
@@ -95,6 +102,7 @@ class WinchFlexHelper:
             self.lines_per_axis = []
             self.home_tension = []
             self.initial_storage_tension = []
+            self.structural_compliance = []
         algo_choices = list(self.ALGORITHMS.keys())
         self.flex_compensation_algorithm_name = config.getchoice(
             'flex_compensation_algorithm', algo_choices, default='qp')
@@ -125,6 +133,7 @@ class WinchFlexHelper:
                 float(c) for axis in self._swivel_axes for c in axis]),
             self.ffi_main.new("double[]", self.home_tension))
         self.set_initial_storage_tension(self.initial_storage_tension)
+        self.set_structural_compliance(self.structural_compliance)
         self.origin_distances = tuple(self.calc_arrays((0., 0., 0.))[0])
         self.set_anchor_mode(self.anchor_mode)
 
@@ -141,6 +150,20 @@ class WinchFlexHelper:
         if not self.ffi_lib.winch_flex_set_initial_storage_tension(
                 self.ptr, self.ffi_main.new("double[]", self.initial_storage_tension)):
             raise ValueError("Unable to configure initial storage tension")
+
+    def set_structural_compliance(self, values):
+        parsed = [float(v) for v in values]
+        if len(parsed) != self.num:
+            raise ValueError(
+                f"Expected {self.num} structural compliances, got {len(parsed)}")
+        if any(not math.isfinite(val) or val < 0. for val in parsed):
+            raise ValueError("Structural compliances must be finite and >= 0")
+        self.structural_compliance = parsed
+        if not self.ptr or self.ffi_lib is None or not self.num:
+            return
+        if not self.ffi_lib.winch_flex_set_structural_compliance(
+                self.ptr, self.ffi_main.new("double[]", self.structural_compliance)):
+            raise ValueError("Unable to configure structural compliance")
 
     def set_anchor_mode(self, mode):
         if mode not in self.ANCHOR_MODE_NAMES or (mode == 3 and self.num != 8):
@@ -561,6 +584,7 @@ class WinchKinematics:
                 'compensated': self.flex_helper.is_active(),
                 'uncertain': self.flex_helper.is_uncertain(),
                 'initial_storage_tension': list(self.flex_helper.initial_storage_tension),
+                'structural_compliance': list(self.flex_helper.structural_compliance),
                 'axes': axes,
             },
         }

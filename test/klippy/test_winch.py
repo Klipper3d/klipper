@@ -67,7 +67,8 @@ class WinchFlexHelperTests(unittest.TestCase):
                      mechanical_advantage=None, lines_per_axis=None,
                      attachments=None, algorithm='qp', ignore_pretension=False, anchor_mode='none',
                      spool_flattening=0.0, strained_spool_storage=False,
-                     home_tension=None, initial_storage_tension=None):
+                     home_tension=None, initial_storage_tension=None,
+                     structural_compliance=None):
         num = len(anchors)
         if attachments is None:
             attachments = [(0.0, 0.0, 0.0)] * num
@@ -100,6 +101,8 @@ class WinchFlexHelperTests(unittest.TestCase):
             options['winch_home_tension'] = list_str(home_tension)
         if initial_storage_tension is not None:
             options['winch_initial_storage_tension'] = list_str(initial_storage_tension)
+        if structural_compliance is not None:
+            options['winch_structural_compliance'] = list_str(structural_compliance)
         cfg['printer'] = options
         wrapper = configfile.ConfigWrapper(DummyPrinter(), cfg, {}, 'printer')
         return WinchFlexHelper(tuple(anchors), tuple(attachments), wrapper)
@@ -1037,6 +1040,57 @@ class WinchFlexHelperTests(unittest.TestCase):
         for d, f, l in zip(distances, flex, lengths):
             self.assertAlmostEqual(f, 0.0, places=9)
             self.assertAlmostEqual(l, d, places=9)
+
+    def test_structural_compliance_l3_decoupled_from_s4_spool_storage(self):
+        """L3 winch_structural_compliance adds to span flex/home_flex without entering S4 drum strain or invalidating coils."""
+        ea_stiff = 1_000_000.0
+        c_struct = [0.25, 0.25, 0.25, 0.25]
+        common = dict(
+            anchors=FOUR_ANCHORS_DEFAULT,
+            mover_weight=0.0,
+            spring=ea_stiff,
+            min_force=[20., 20., 20., 20.],
+            max_force=[20., 20., 20., 20.],
+            guy_wires=[200., 200., 200., 200.],
+            buildup_factor=0.0,
+            spool_flattening=0.0,
+            strained_spool_storage=True,
+            home_tension=[40., 40., 40., 40.],
+            initial_storage_tension=[40., 40., 40., 40.],
+        )
+        helper_0 = self.build_helper(**common, structural_compliance=[0., 0., 0., 0.])
+        helper_l3 = self.build_helper(**common, structural_compliance=c_struct)
+        helper_0.set_active(True)
+        helper_l3.set_active(True)
+        for h in (helper_0, helper_l3):
+            for i in range(4):
+                h.ffi_lib.winch_flex_set_spool_params(h.ptr, i, 2.0 * math.pi * 50.0, 3200.0)
+            h.ffi_lib.winch_flex_reset_physics_state(h.ptr)
+
+        pose = (120.0, -80.0, 90.0)
+        d0, f0 = helper_0.calc_arrays(pose)
+        dl3, fl3 = helper_l3.calc_arrays(pose)
+        # Span flex shifts by exact L3 difference: (T_home - F) * C_struct = (40 - 20) * 0.25 = +5.0 mm per axis!
+        for i in range(4):
+            self.assertAlmostEqual(dl3[i], d0[i], places=9)
+            self.assertAlmostEqual(fl3[i] - f0[i], (40.0 - 20.0) * 0.25, places=2)
+
+        # Winding onto drums via commit_pose produces nearly identical tiny rope-only storage deficit
+        # (structural compliance does NOT enter S4 drum strain), and updating structural_compliance
+        # preserves wound coils, deficit, and uncertainty flag!
+        helper_l3.ffi_lib.winch_flex_commit_pose(helper_l3.ptr, *pose)
+        summary_before = [helper_l3.get_spool_summary(i) for i in range(4)]
+        uncertain_before = helper_l3.is_uncertain()
+        self.assertTrue(any(s[2] > 0 for s in summary_before))
+        self.assertFalse(uncertain_before)
+        helper_l3.set_structural_compliance([0.10, 0.10, 0.10, 0.10])
+        summary_after = [helper_l3.get_spool_summary(i) for i in range(4)]
+        self.assertEqual(summary_after, summary_before)
+        self.assertFalse(helper_l3.is_uncertain())
+        with self.assertRaises(ValueError):
+            helper_l3.set_structural_compliance([-0.01, 0., 0., 0.])
+        with self.assertRaises(ValueError):
+            helper_l3.set_structural_compliance([float('nan'), 0., 0., 0.])
 
 
 if __name__ == '__main__':
