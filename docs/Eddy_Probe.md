@@ -360,15 +360,25 @@ above starting at the "refine" stage.
 
 ### Using tap for Z height calibration
 
-Once "tap" probing has been calibrated, it may also be used in place
-of the "paper test" during [Z height calibration](#calibrating-z-heights)
-by running
+Once "tap" probing has been calibrated, it is possible to perform
+[Z height calibration](#calibrating-z-heights) without using the
+"paper test" by running
 `PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe MANUAL_METHOD=tap`.
 The tool will then use the nozzle contact point found by the "tap" as
-the Z=0 position. Note that the "paper test" results in a Z=0 position
-that is about the thickness of the paper above the bed, so a
-previously tuned Z offset may need to be adjusted after calibrating
-with "tap".
+the Z=0 position.
+
+Note that one would typically run the "paper test" at room
+temperatures in hope that the
+[thermal expansion of the hotend](Bed_Level.md#the-paper-test) is
+similar to the thickness of the paper.
+
+In contrast, if one calibrates the Z heights using "tap" then one
+would typically run the calibration at (or near) printing temperatures
+so that measurements are taken after thermal expansion.
+
+In either case, it is recommended to arrange for similar printer
+temperatures between Z height calibration and subsequent default,
+"scan", and "rapid_scan" probe attempts.
 
 ### Performing initial calibration when homing with probe
 
