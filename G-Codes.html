@@ -6014,7 +6014,9 @@ This starts a tool
 that calibrates the sensor resonance frequencies to corresponding Z
 heights. The tool will take a couple of minutes to complete. After
 completion, use the SAVE_CONFIG command to store the results in the
-printer.cfg file.</p>
+printer.cfg file. If <code>MANUAL_METHOD=tap</code> is specified then a "tap"
+probe is used to determine the nozzle position instead of a manual
+"paper test".</p>
 <h4 id="probe_eddy_current_tap_calibrate">PROBE_EDDY_CURRENT_TAP_CALIBRATE<a class="headerlink" href="#probe_eddy_current_tap_calibrate" title="Permanent link">&para;</a></h4>
 <p><code>PROBE_EDDY_CURRENT_TAP_CALIBRATE [TAP=guess|refine|verify]</code>: This
 starts a tool that can calibrate the probe's "tap_threshold"
@@ -6288,8 +6290,8 @@ is a target temperature for the last sample.  When the temperature recorded
 during a sample exceeds the <code>TARGET</code> calibration will complete.  The <code>STEP</code>
 parameter sets temperature delta (in C) between samples. After a sample has
 been taken, this delta is used to schedule a call to <code>TEMPERATURE_PROBE_NEXT</code>.
-The default <code>STEP</code> is 2. The <code>METHOD</code> only supports <code>tap</code> as an option,
-if specified, probing will be automated.</p>
+The default <code>STEP</code> is 2. The <code>MANUAL_METHOD</code> only supports <code>tap</code> as an
+option, if specified, probing will be automated.</p>
 <h4 id="temperature_probe_next">TEMPERATURE_PROBE_NEXT<a class="headerlink" href="#temperature_probe_next" title="Permanent link">&para;</a></h4>
 <p><code>TEMPERATURE_PROBE_NEXT</code>: After calibration has started this command is run to
 take the next sample.  It is automatically scheduled to run when the delta

@@ -1384,6 +1384,13 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#using-tap-for-z-height-calibration" class="md-nav__link">
+    Using tap for Z height calibration
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#performing-initial-calibration-when-homing-with-probe" class="md-nav__link">
     Performing initial calibration when homing with probe
   </a>
@@ -1565,6 +1572,13 @@
           <li class="md-nav__item">
   <a href="#tap-calibration" class="md-nav__link">
     Tap calibration
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#using-tap-for-z-height-calibration" class="md-nav__link">
+    Using tap for Z height calibration
   </a>
   
 </li>
@@ -1966,6 +1980,16 @@ stage, then one can use the tap_threshold value reported by the tool
 as a starting point for manual attempts. Once a successful probe
 attempt is completed then one can return to the main steps described
 above starting at the "refine" stage.</p>
+<h3 id="using-tap-for-z-height-calibration">Using tap for Z height calibration<a class="headerlink" href="#using-tap-for-z-height-calibration" title="Permanent link">&para;</a></h3>
+<p>Once "tap" probing has been calibrated, it may also be used in place
+of the "paper test" during <a href="#calibrating-z-heights">Z height calibration</a>
+by running
+<code>PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe MANUAL_METHOD=tap</code>.
+The tool will then use the nozzle contact point found by the "tap" as
+the Z=0 position. Note that the "paper test" results in a Z=0 position
+that is about the thickness of the paper above the bed, so a
+previously tuned Z offset may need to be adjusted after calibrating
+with "tap".</p>
 <h3 id="performing-initial-calibration-when-homing-with-probe">Performing initial calibration when homing with probe<a class="headerlink" href="#performing-initial-calibration-when-homing-with-probe" title="Permanent link">&para;</a></h3>
 <p>It is possible to use an eddy current probe to home a Z axis. To use
 this process, set the <code>[stepper_z]</code> config section <code>endstop_pin</code> to
@@ -2109,6 +2133,17 @@ to perform thermal drift calibration:</p>
 </ul>
 <p>As one may conclude, the calibration process outlined above is more challenging
 and time consuming than most other procedures.  It may require practice and several attempts to achieve an optimal calibration.</p>
+<p>If "tap" probing has been configured (see
+<a href="#tap-calibration">tap calibration</a>), the manual probes may be
+automated by adding <code>MANUAL_METHOD=tap</code> to the
+<code>TEMPERATURE_PROBE_CALIBRATE</code> command (for example,
+<code>TEMPERATURE_PROBE_CALIBRATE PROBE=my_probe TARGET=80
+MANUAL_METHOD=tap</code>). Each sample then starts with a "tap" probe at the
+calibration position instead of a "paper test", and subsequent samples
+are taken without user interaction as the coil temperature rises. The
+nozzle must be clean, and the probe coil must also be above the bed at
+the calibration position, as the "tap" is detected with the probe
+coil.</p>
 <h2 id="errors-description">Errors description<a class="headerlink" href="#errors-description" title="Permanent link">&para;</a></h2>
 <h3 id="possible-homing-errors-and-actionables">Possible homing errors and actionables:<a class="headerlink" href="#possible-homing-errors-and-actionables" title="Permanent link">&para;</a></h3>
 <ul>
