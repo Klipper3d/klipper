@@ -90,21 +90,21 @@ class TemperatureFan:
         self.set_max_speed(max_speed)
 
     def set_temp(self, degrees):
-        if degrees and (degrees < self.min_temp or degrees > self.max_temp):
+        if degrees and not (self.min_temp <= degrees <= self.max_temp):
             raise self.printer.command_error(
                 "Requested temperature (%.1f) out of range (%.1f:%.1f)"
                 % (degrees, self.min_temp, self.max_temp))
         self.target_temp = degrees
 
     def set_min_speed(self, speed):
-        if speed and (speed < 0. or speed > 1.):
+        if speed and not (0. <= speed <= 1.):
             raise self.printer.command_error(
                 "Requested min speed (%.1f) out of range (0.0 : 1.0)"
                 % (speed))
         self.min_speed = speed
 
     def set_max_speed(self, speed):
-        if speed and (speed < 0. or speed > 1.):
+        if speed and not (0. <= speed <= 1.):
             raise self.printer.command_error(
                 "Requested max speed (%.1f) out of range (0.0 : 1.0)"
                 % (speed))
