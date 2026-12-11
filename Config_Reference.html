@@ -1588,6 +1588,13 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#hd44780_i2c-display" class="md-nav__link">
+    hd44780_i2c display
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#aip31068_spi-display" class="md-nav__link">
     aip31068_spi display
   </a>
@@ -3768,6 +3775,13 @@
           <li class="md-nav__item">
   <a href="#hd44780_spi-display" class="md-nav__link">
     hd44780_spi display
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#hd44780_i2c-display" class="md-nav__link">
+    hd44780_i2c display
   </a>
   
 </li>
@@ -8298,8 +8312,8 @@ wiper:
 <div class="highlight"><pre><span></span><code>[display]
 lcd_type:
 #   The type of LCD chip in use. This may be &quot;hd44780&quot;, &quot;hd44780_spi&quot;,
-#   &quot;aip31068_spi&quot;, &quot;st7920&quot;, &quot;emulated_st7920&quot;, &quot;uc1701&quot;, &quot;ssd1306&quot;, or
-#   &quot;sh1106&quot;.
+#   &quot;hd44780_i2c&quot;, &quot;aip31068_spi&quot;, &quot;st7920&quot;, &quot;emulated_st7920&quot;, &quot;uc1701&quot;,
+#   &quot;ssd1306&quot;, or &quot;sh1106&quot;.
 #   See the display sections below for information on each type and
 #   additional parameters they provide. This parameter must be
 #   provided.
@@ -8429,6 +8443,32 @@ spi_software_miso_pin:
 #   printer mainboard as the shift register does not have a MISO pin,
 #   but the software spi implementation requires this pin to be
 #   configured.
+#hd44780_protocol_init: True
+#   Perform 8-bit/4-bit protocol initialization on an hd44780 display.
+#   This is necessary on real hd44780 devices. However, one may need
+#   to disable this on some &quot;clone&quot; devices. The default is True.
+#line_length:
+#   Set the number of characters per line for an hd44780 type lcd.
+#   Possible values are 20 (default) and 16. The number of lines is
+#   fixed to 4.
+...
+</code></pre></div>
+
+<h4 id="hd44780_i2c-display">hd44780_i2c display<a class="headerlink" href="#hd44780_i2c-display" title="Permanent link">&para;</a></h4>
+<p>Information on configuring an hd44780_i2c display - a 20x04 or 16x04
+display controlled via a PCF8574 I2C backpack expander.</p>
+<div class="highlight"><pre><span></span><code>[display]
+lcd_type: hd44780_i2c
+#   Set to &quot;hd44780_i2c&quot; for hd44780_i2c displays.
+#i2c_address:
+#i2c_mcu:
+#i2c_bus:
+#i2c_software_scl_pin:
+#i2c_software_sda_pin:
+#i2c_speed:
+#   Optional parameters available for displays connected via an i2c
+#   bus. See the &quot;common I2C settings&quot; section for a description of
+#   the above parameters. The default i2c_address is 39 (0x27).
 #hd44780_protocol_init: True
 #   Perform 8-bit/4-bit protocol initialization on an hd44780 display.
 #   This is necessary on real hd44780 devices. However, one may need
