@@ -1314,23 +1314,23 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#probing-mechanisms" class="md-nav__link">
-    Probing mechanisms
+  <a href="#_1" class="md-nav__link">
+    探测机理
   </a>
   
-    <nav class="md-nav" aria-label="Probing mechanisms">
+    <nav class="md-nav" aria-label="探测机理">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#default-probing-method" class="md-nav__link">
-    Default probing method
+  <a href="#_2" class="md-nav__link">
+    默认探测方式
   </a>
   
 </li>
         
           <li class="md-nav__item">
-  <a href="#scan-probing-method" class="md-nav__link">
-    "scan" probing method
+  <a href="#scan" class="md-nav__link">
+    扫描（"scan"）探测方式
   </a>
   
 </li>
@@ -1396,7 +1396,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_1" class="md-nav__link">
+  <a href="#_3" class="md-nav__link">
     温度漂移校准
   </a>
   
@@ -1500,23 +1500,23 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#probing-mechanisms" class="md-nav__link">
-    Probing mechanisms
+  <a href="#_1" class="md-nav__link">
+    探测机理
   </a>
   
-    <nav class="md-nav" aria-label="Probing mechanisms">
+    <nav class="md-nav" aria-label="探测机理">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#default-probing-method" class="md-nav__link">
-    Default probing method
+  <a href="#_2" class="md-nav__link">
+    默认探测方式
   </a>
   
 </li>
         
           <li class="md-nav__item">
-  <a href="#scan-probing-method" class="md-nav__link">
-    "scan" probing method
+  <a href="#scan" class="md-nav__link">
+    扫描（"scan"）探测方式
   </a>
   
 </li>
@@ -1582,7 +1582,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_1" class="md-nav__link">
+  <a href="#_3" class="md-nav__link">
     温度漂移校准
   </a>
   
@@ -1633,70 +1633,70 @@
 
 
 <h1 id="eddy">Eddy 感应涡流探针<a class="headerlink" href="#eddy" title="Permanent link">&para;</a></h1>
-<p>This document describes the support for <a href="https://en.wikipedia.org/wiki/Eddy_current">eddy current</a> inductive probes in Klipper.</p>
-<p>These probes detect the bed by measuring the <a href="https://en.wikipedia.org/wiki/Resonance">resonant frequency</a> of a coil within the sensor. The closer that coil is to a metal bed the higher the coil's resonant frequency. The frequency measurements can thus be used to estimate the distance between sensor and bed.</p>
-<h2 id="probing-mechanisms">Probing mechanisms<a class="headerlink" href="#probing-mechanisms" title="Permanent link">&para;</a></h2>
-<p>Unlike traditional bed probes an eddy current sensor supports four different methods of probing: default, "scan", "rapid_scan", and "tap". The different probing methods are activated by passing a <code>METHOD=xxx</code> parameter to probe commands (for example, <code>PROBE METHOD=tap</code>). Each probing method has advantages and disadvantages as described below.</p>
-<h3 id="default-probing-method">Default probing method<a class="headerlink" href="#default-probing-method" title="Permanent link">&para;</a></h3>
-<p>The default probing method behaves most like a traditional bed probe. The toolhead descends toward the bed until the sensor detects that it is near the bed and then several sensor measurements are taken at the halted position to estimate the distance between sensor and bed. This probing mechanism is activated by not specifying a <code>METHOD</code> parameter on probe type commands (eg, a bare <code>PROBE</code> command).</p>
-<p>Advantages:</p>
+<p>这个文档描述了Klipper中对于<a href="https://en.wikipedia.org/wiki/Eddy_current">涡流</a>感应探针的支持。</p>
+<p>这种探针通过测量传感器上线圈的<a href="https://en.wikipedia.org/wiki/Resonance">谐振频率</a>来检测打印床。线圈离金属打印床越近，线圈的谐振频率越高。测量频率值进而可以估计传感器到打印床的距离。</p>
+<h2 id="_1">探测机理<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h2>
+<p>不像传统打印床探针，涡流传感器支持四种不同的探测方式：默认、扫描（"scan"）、快速扫描（"rapid_scan"）和点触（"tap"）。传递<code>METHOD=xxx</code>参数给probe命令（比如<code>PROBE METHOD=tap</code>）可以启动这四种不同的探测方式。下面描述每种探测方式的优劣。</p>
+<h3 id="_2">默认探测方式<a class="headerlink" href="#_2" title="Permanent link">&para;</a></h3>
+<p>默认探测方式的行为最像传统的打印床探针。打印头下降（向打印床移动），直到传感器检测到它靠近打印床，然后在停止的位置执行几次传感器测量以估计传感器到打印床的距离。在probe有关的命令中不指定<code>METHOD</code>参数（例如最基本的<code>PROBE</code>命令）以启用这种探测方式。</p>
+<p>优势：</p>
 <ul>
-<li>It is the most general purpose probing method. It provides good precision with good flexibility.</li>
-<li>Can be used in many starting toolhead positions. It is necessary to ensure that the toolhead XY position places the sensor over the metal bed, but otherwise there is flexibility in the exact starting height.</li>
+<li>这是最通用的探测方法，兼顾不错的精度和灵活性。</li>
+<li>可以在多数起始打印头位置使用。必须确保打印头的XY轴位置使得传感器位于金属打印床上方，但除此之外，起始高度的具体数值比较灵活。</li>
 </ul>
-<p>Disadvantages:</p>
+<p>劣势：</p>
 <ul>
-<li>The probe results are subject to thermal drift. Distances reported by the probe correlate to distances measured during initial calibration (via <code>PROBE_EDDY_CURRENT_CALIBRATE</code>) and the results may be impacted if probing is run at a different temperature. Changes to the temperature of the bed, sensor coil, sensor electronics, or any metal near the sensor can all impact the results. The impact is small (think microns), but the acceptable precision for a bed probe is also small (again think microns). For best results, it is recommended to run the calibration and subsequent probes at a consistent temperature.</li>
+<li>探针的测量结果会受到温度漂移影响。探针报告的距离与初始校准期间测得的距离（通过<code>PROBE_EDDY_CURRENT_CALIBRATE</code>）相关，如果在不同温度下探测，结果可能会受到影响。打印床、传感器线圈、传感器电子元件的温度变化和靠近传感器的任何金属都可以影响测量结果。这种影响虽然小（想来大概微米级），但打印床探头可接受的误差同样微小（大概也是微米级）。为了获得最佳结果，建议在校准及后续测量过程中保持温度恒定。</li>
 </ul>
-<p>When to use:</p>
-<p>This is the default probing method, and it is recommended for most probing actions. In particular, it is the recommended probe type for bed alignment tools such as <code>QUAD_GANTRY_LEVEL</code>, <code>Z_TILT_ADJUST</code>, <code>SCREWS_TILT_CALCULATE</code>, <code>DELTA_CALIBRATE</code>, and similar.</p>
-<h3 id="scan-probing-method">"scan" probing method<a class="headerlink" href="#scan-probing-method" title="Permanent link">&para;</a></h3>
-<p>The "scan" probing method is similar to the default method, except the probe does not descend towards the bed. Instead, the probe gathers sensor measurements at the current Z position to estimate the distance between sensor and bed. It is useful for <code>BED_MESH_CALIBRATE</code> as the entire bed can be scanned with only horizontal movements.</p>
-<p>Advantages:</p>
+<p>什么时候用：</p>
+<p>这是默认的探测方法，推荐在大多数探测操作中使用，特别是对于打印床调平工具（如<code>QUAD_GANTRY_LEVEL</code>、 <code>Z_TILT_ADJUST</code>、<code>SCREWS_TILT_CALCULATE</code>、<code>DELTA_CALIBRATE</code>以及类似工具）而言。</p>
+<h3 id="scan">扫描（"scan"）探测方式<a class="headerlink" href="#scan" title="Permanent link">&para;</a></h3>
+<p>"scan"探测方式与默认方式类似，不同之处在于探针不会向打印床下降。相反，探针会在当前Z轴位置采集传感器测量数据，以此估算传感器与打印床之间的距离。该方法对于 <code>BED_MESH_CALIBRATE</code> 非常有用，因为只需进行水平移动即可扫描整个工作台。</p>
+<p>优势：</p>
 <ul>
-<li>The Z position does not change during probing and there is less chance for Z stepper backlash (and similar) to impact measurements. This can be particularly useful when only relative Z height measurements are desired (eg, when using <code>zero_reference_position</code> with <code>BED_MESH_CALIBRATE</code>).</li>
-<li>A full bed scan may take less time than the default method.</li>
+<li>在探测过程中，Z轴位置保持不变，因此Z轴步进电机背隙（及类似因素）影响测量的可能性较小。当仅需进行相对Z轴高度测量时（例如，在使用 <code>zero_reference_position</code> 配合 <code>BED_MESH_CALIBRATE</code> 时），此特性尤为有用。</li>
+<li>执行一次全打印床扫描可能会比默认方式花的时间更少。</li>
 </ul>
-<p>Disadvantages:</p>
+<p>劣势：</p>
 <ul>
-<li>The bed must be nearly parallel to the printer XY rails and there must not be any large deviations in bed height. For acceptable results the bed scanning must be run with a low <code>HORIZONTAL_MOVE_Z</code> so that the sensor remains close to the bed during the entire bed scan. (The smaller the distance the more accurate the results.) In practice, this requires that the distance between nozzle and bed be no more than about a millimeter, and at these distances any notable bed deviations could result in a nozzle/bed collision during horizontal movement.</li>
-<li>The "scan" method has the same thermal drift disadvantages described for the default method. For best results, it is recommended to run the calibration and subsequent probes at a consistent temperature.</li>
+<li>打印床必须与打印机的 XY 导轨基本平行，且打印床高度不得有较大起伏。为了获得可接受的结果，进行打印床扫描时必须将 <code>HORIZONTAL_MOVE_Z</code> 设置为较低值，以便传感器在整个扫描过程中始终紧贴打印床。（距离越小，结果越准确。）实际上，这要求喷嘴与打印床之间的距离不超过约1毫米；在这样的距离下，任何明显的打印床起伏都可能导致喷嘴在水平移动过程中与打印床发生碰撞。</li>
+<li>"scan"方法存在与默认方法相同的温度漂移问题。为了获得最佳结果，建议在校准及后续探针测量过程中保持恒定温度。</li>
 </ul>
-<p>When to use:</p>
-<p>The "scan" method is typically used during bed mesh calibration. It is recommended to always verify the bed is parallel to the printer XY rails prior to performing a bed scan. Depending on the printer hardware, one may use an automated tool utilizing the default probing method to verify the bed is parallel - for example: <code>QUAD_GANTRY_LEVEL RETRY_TOLERANCE=0.250</code>, <code>Z_TILT_ADJUST RETRY_TOLERANCE=0.250</code>, or <code>SCREWS_TILT_CALCULATION MAX_TOLERANCE=0.250</code>.</p>
-<p>A bed mesh can then be run with something similar to <code>BED_MESH_CALIBRATE METHOD=scan HORIZONTAL_MOVE_Z=1</code>.</p>
+<p>什么时候用：</p>
+<p>"scan"方法通常用于打印床网格校准。建议在执行打印床扫描之前，始终先验证打印床是否与打印机的 XY 导轨平行。根据打印机硬件的不同，可以使用采用默认探测方法的自动化工具来验证打印床是否平行——例如： <code>QUAD_GANTRY_LEVEL RETRY_TOLERANCE=0.250</code>、<code>Z_TILT_ADJUST RETRY_TOLERANCE=0.250</code> 或 <code>SCREWS_TILT_CALCULATION MAX_TOLERANCE=0.250</code>。</p>
+<p>随后可以使用类似于 <code>BED_MESH_CALIBRATE METHOD=scan HORIZONTAL_MOVE_Z=1</code> 的命令运行床网计算。</p>
 <h3 id="rapid_scan-probing-method">"rapid_scan" probing method<a class="headerlink" href="#rapid_scan-probing-method" title="Permanent link">&para;</a></h3>
 <p>The "rapid_scan" probing method is very similar to the "scan" method, except the probe does not pause at each point to be measured. Instead, measurements taken during horizontal movement near each probing point are used to estimate the distance between sensor and bed.</p>
-<p>Advantages:</p>
+<p>优势：</p>
 <ul>
 <li>A "rapid_scan" full bed scan may be slightly faster than the "scan" method.</li>
 <li>Otherwise, it has the same advantages as the "scan" method.</li>
 </ul>
-<p>Disadvantages:</p>
+<p>劣势：</p>
 <ul>
 <li>The results of a "rapid_scan" may be less accurate than the "scan" method.</li>
 <li>Same disadvantages as "scan" probes (bed must be parallel and thermal drift).</li>
 </ul>
-<p>When to use:</p>
+<p>什么时候用：</p>
 <p>A "rapid_scan" may be useful when performing a large detailed bed mesh scan for diagnostic purposes. In this situation, the reduced scanning time may outweigh the possible loss of accuracy.</p>
 <p>For normal printing, a bed mesh using the regular "scan" method is generally preferred for best accuracy and minimal additional probing time.</p>
 <p>Once the bed is verified to be parallel to the XY rails then one can run a rapid bed mesh scan with something similar to <code>BED_MESH_CALIBRATE METHOD=rapid_scan HORIZONTAL_MOVE_Z=1</code>.</p>
 <h3 id="tap-probing-method">"tap" probing method<a class="headerlink" href="#tap-probing-method" title="Permanent link">&para;</a></h3>
 <p>During "tap" probing, the toolhead descends until the nozzle makes contact with the bed, the nozzle is then lifted away from the bed, and sensor measurements during the lifting movement are analyzed to determine the location where the nozzle breaks contact with the bed.</p>
-<p>Advantages:</p>
+<p>优势：</p>
 <ul>
 <li>The probe results are determined by the actual point of contact between nozzle and bed instead of indirect measurements between sensor and bed. This can be particularly useful if one changes nozzles frequently, as the results will take into account the geometry of the current nozzle.</li>
 <li>A "tap" probe does not have the thermal drift issues associated with the other probing methods. The main probe calibration is not utilized during tap probes, and thus one does not need to track temperatures between initial calibration and subsequent probing.</li>
 <li>Axis "twist" inaccuracies are less of an issue during tap probes as there is no XY probe offset to compensate for. However, one must still ensure the toolhead XY position places both the nozzle and sensor above the bed prior to tap probing.</li>
 </ul>
-<p>Disadvantages:</p>
+<p>劣势：</p>
 <ul>
 <li>One must ensure both the nozzle and bed are clean prior to tap probing. Any filament on the nozzle or debris on the bed may significantly skew the probe results.</li>
 <li>One must ensure that the nozzle is around 3-20mm away from the bed prior to starting each "tap" probe attempt. If the nozzle starts too close to the bed then contact may not be detected which could result in an uncontrolled nozzle/bed crash. If the nozzle starts very far from the bed then sensor measurements are not accurate and a tap attempt may fail or provide inaccurate results.</li>
 <li>The printer hardware must allow the nozzle to fully make contact with the bed. There must not be any limit switches or carriage stops that make contact prior to the nozzle contacting the bed.</li>
 <li>One must ensure that the nozzle temperature is not too high for the bed. A too high temperature could melt the PEI coatings on some beds, for example.</li>
 </ul>
-<p>When to use:</p>
+<p>什么时候用：</p>
 <p>A "tap" probe is often used as one step during a multi-step homing/leveling process to account for the current nozzle geometry and to reduce errors associated with thermal drift. For example, one might deploy a macro that homes, calls <code>Z_TILT_ADJUST</code> with default probe method, heats the printer to an intermediate temperature, cleans the nozzle by repeatedly wiping it over a brush, performs a "tap" probe, uses <code>SET_KINEMATIC_POSITION</code> with the tap results, runs <code>BED_MESH_CALIBRATE</code> while utilizing a <code>zero_reference_position</code>, and then brings the printer to normal printing temperature. The actual steps to utilize a "tap" probe depend heavily on the specific printer hardware.</p>
 <p>A "tap" probe may be initiated with something like <code>PROBE METHOD=tap</code>.</p>
 <h2 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h2>
@@ -1746,7 +1746,7 @@ z: 3.010 # noise 0.000700mm, MAD_Hz=9.000
 <li>Complete the eddy probe calibration as described in the <a href="#calibrating-z-heights">calibrating z heights section</a>. Issue a <code>SAVE_CONFIG</code> command upon completion.</li>
 </ol>
 <p>These steps are only needed to obtain an initial configuration. If one needs to rerun <code>PROBE_EDDY_CURRENT_CALIBRATE</code> in the future then the normal mechanism should be possible once this initial configuration is available.</p>
-<h2 id="_1">温度漂移校准<a class="headerlink" href="#_1" title="Permanent link">&para;</a></h2>
+<h2 id="_3">温度漂移校准<a class="headerlink" href="#_3" title="Permanent link">&para;</a></h2>
 <p>像所有的感应探针一样，eddy 涡流探针会有很严重的温度偏移。如果eddy 涡流传感器线圈上的温度传感器上可以被配置为<code>[temperature_probe]</code> 去反馈线圈的温度并且启用软件温度偏移补偿。要将探针温度传感器与eddy 涡流传感器连接<code>[temperature_probe]</code> 的名字必须和<code>[probe_eddy_current]</code>一致。比如：</p>
 <div class="highlight"><pre><span></span><code>[probe_eddy_current my_probe]
 # eddy 探针配置文件
