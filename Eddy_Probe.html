@@ -1407,6 +1407,26 @@
     Thermal Drift Calibration
   </a>
   
+    <nav class="md-nav" aria-label="Thermal Drift Calibration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#thermal-drift-calibration-procedure" class="md-nav__link">
+    Thermal drift calibration procedure
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#automating-thermal-drift-calibration-with-tap" class="md-nav__link">
+    Automating thermal drift calibration with tap
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1418,15 +1438,22 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#possible-homing-errors-and-actionables" class="md-nav__link">
-    Possible homing errors and actionables:
+  <a href="#possible-homing-errors" class="md-nav__link">
+    Possible homing errors
   </a>
   
 </li>
         
           <li class="md-nav__item">
-  <a href="#possible-tap-errors-and-actionables" class="md-nav__link">
-    Possible TAP errors and actionables:
+  <a href="#possible-sensor-errors" class="md-nav__link">
+    Possible sensor errors
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#possible-tap-errors" class="md-nav__link">
+    Possible tap errors
   </a>
   
 </li>
@@ -1600,6 +1627,26 @@
     Thermal Drift Calibration
   </a>
   
+    <nav class="md-nav" aria-label="Thermal Drift Calibration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#thermal-drift-calibration-procedure" class="md-nav__link">
+    Thermal drift calibration procedure
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#automating-thermal-drift-calibration-with-tap" class="md-nav__link">
+    Automating thermal drift calibration with tap
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1611,15 +1658,22 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#possible-homing-errors-and-actionables" class="md-nav__link">
-    Possible homing errors and actionables:
+  <a href="#possible-homing-errors" class="md-nav__link">
+    Possible homing errors
   </a>
   
 </li>
         
           <li class="md-nav__item">
-  <a href="#possible-tap-errors-and-actionables" class="md-nav__link">
-    Possible TAP errors and actionables:
+  <a href="#possible-sensor-errors" class="md-nav__link">
+    Possible sensor errors
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#possible-tap-errors" class="md-nav__link">
+    Possible tap errors
   </a>
   
 </li>
@@ -2081,6 +2135,7 @@ manually added to <code>drift_calibration</code> option of the <code>[probe_eddy
 section. If they do not, or if the stock calibration does not perform well on
 your system, the <code>temperature_probe</code> module offers a manual calibration
 procedure via the <code>TEMPERATURE_PROBE_CALIBRATE</code> gcode command.</p>
+<h3 id="thermal-drift-calibration-procedure">Thermal drift calibration procedure<a class="headerlink" href="#thermal-drift-calibration-procedure" title="Permanent link">&para;</a></h3>
 <p>Prior to performing calibration the user should have an idea of what the
 maximum attainable temperature probe coil temperature is.  This temperature
 should be used to set the <code>TARGET</code> parameter of the
@@ -2140,6 +2195,7 @@ to perform thermal drift calibration:</p>
 </ul>
 <p>As one may conclude, the calibration process outlined above is more challenging
 and time consuming than most other procedures.  It may require practice and several attempts to achieve an optimal calibration.</p>
+<h3 id="automating-thermal-drift-calibration-with-tap">Automating thermal drift calibration with tap<a class="headerlink" href="#automating-thermal-drift-calibration-with-tap" title="Permanent link">&para;</a></h3>
 <p>If "tap" probing has been configured (see
 <a href="#tap-calibration">tap calibration</a>), the manual probes may be
 automated by adding <code>MANUAL_METHOD=tap</code> to the
@@ -2152,7 +2208,7 @@ nozzle must be clean, and the probe coil must also be above the bed at
 the calibration position, as the "tap" is detected with the probe
 coil.</p>
 <h2 id="errors-description">Errors description<a class="headerlink" href="#errors-description" title="Permanent link">&para;</a></h2>
-<h3 id="possible-homing-errors-and-actionables">Possible homing errors and actionables:<a class="headerlink" href="#possible-homing-errors-and-actionables" title="Permanent link">&para;</a></h3>
+<h3 id="possible-homing-errors">Possible homing errors<a class="headerlink" href="#possible-homing-errors" title="Permanent link">&para;</a></h3>
 <ul>
 <li>Sensor error<ul>
 <li>Check logs for detailed error</li>
@@ -2168,7 +2224,7 @@ coil.</p>
 </ul>
 </li>
 </ul>
-<p>Possible sensor errors and actionables:</p>
+<h3 id="possible-sensor-errors">Possible sensor errors<a class="headerlink" href="#possible-sensor-errors" title="Permanent link">&para;</a></h3>
 <ul>
 <li>Frequency over valid hard range<ul>
 <li>Check frequency configuration</li>
@@ -2196,7 +2252,7 @@ warning indicator.</p>
 <p>You can try to redo the <code>LDC_CALIBRATE_DRIVE_CURRENT</code> calibration at work
 temperature or increase <code>reg_drive_current</code> by 1-2 from the calibrated value.</p>
 <p>Generally, it is like an engine check light. It may indicate an issue.</p>
-<h3 id="possible-tap-errors-and-actionables">Possible TAP errors and actionables:<a class="headerlink" href="#possible-tap-errors-and-actionables" title="Permanent link">&para;</a></h3>
+<h3 id="possible-tap-errors">Possible tap errors<a class="headerlink" href="#possible-tap-errors" title="Permanent link">&para;</a></h3>
 <ul>
 <li>insufficient lift (A vs B) - too small Z window received by the code<ul>
 <li>LIFT_SPEED/printer.max_z_velocity too low - must be at least 2.5
