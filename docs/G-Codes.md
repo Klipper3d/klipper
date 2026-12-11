@@ -1267,7 +1267,8 @@ applies the change to `tap_z_offset` so that future `tap` probes are
 updated to use the current Z G-Code offset.
 
 #### PROBE_EDDY_CURRENT_CALIBRATE
-`PROBE_EDDY_CURRENT_CALIBRATE CHIP=<config_name> [MANUAL_METHOD=manual]`:
+`PROBE_EDDY_CURRENT_CALIBRATE CHIP=<config_name> [MANUAL_METHOD=manual]
+[PROFILE_NAME=default]`:
 This starts a tool
 that calibrates the sensor resonance frequencies to corresponding Z
 heights. The tool will take a couple of minutes to complete. After
@@ -1275,6 +1276,10 @@ completion, use the SAVE_CONFIG command to store the results in the
 printer.cfg file. If `MANUAL_METHOD=tap` is specified then a "tap"
 probe is used to determine the nozzle position instead of a manual
 "paper test".
+
+#### PROBE_EDDY_CURRENT_PROFILE
+`PROBE_EDDY_CURRENT_CALIBRATE CHIP=<config_name> [LOAD=default]`:
+This realoads current active Z vs Frequency map with a new one.
 
 #### PROBE_EDDY_CURRENT_TAP_CALIBRATE
 `PROBE_EDDY_CURRENT_TAP_CALIBRATE [TAP=guess|refine|verify]`: This
