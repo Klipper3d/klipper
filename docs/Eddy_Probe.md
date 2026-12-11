@@ -10,6 +10,123 @@ coil within the sensor. The closer that coil is to a metal bed the
 higher the coil's resonant frequency. The frequency measurements can
 thus be used to estimate the distance between sensor and bed.
 
+## Configuration
+
+To configure an eddy current probe, start by declaring a
+[probe_eddy_current config section](Config_Reference.md#probe_eddy_current)
+in the printer.cfg file. It is recommended to set `descend_z` to
+0.5mm. It is typical for the sensor to require an `x_offset` and
+`y_offset`. If these values are not known, one should estimate the
+values during initial calibration.
+
+Then restart the printer and proceed to the following calibration
+steps.
+
+### Calibrating drive current
+
+The first step in calibration is to determine the appropriate
+DRIVE_CURRENT for the sensor. Home the printer and navigate the
+toolhead so that the sensor is near the center of the bed and is about
+20mm above the bed. Then issue an `LDC_CALIBRATE_DRIVE_CURRENT
+CHIP=<config_name>` command. For example, if the config section was
+named `[probe_eddy_current my_eddy_probe]` then one would run
+`LDC_CALIBRATE_DRIVE_CURRENT CHIP=my_eddy_probe`. This command should
+complete in a few seconds.  After it completes, issue a `SAVE_CONFIG`
+command to save the results to the printer.cfg and restart.
+
+### Calibrating Z heights
+
+The second step in calibration is to correlate the sensor readings to
+the corresponding Z heights. Home the printer and navigate the
+toolhead so that the nozzle is near the center of the bed. Then run a
+`PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe` command. Once the
+tool starts, follow the steps described at
+["the paper test"](Bed_Level.md#the-paper-test) to determine the
+actual distance between the nozzle and bed at the given location. Once
+those steps are complete one can `ACCEPT` the position. The tool will
+then move the toolhead so that the sensor is above the point where the
+nozzle used to be and run a series of movements to correlate the
+sensor to Z positions. This will take a couple of minutes. After the
+tool completes it will output the sensor performance data:
+```
+probe_eddy_current: noise 0.000642mm, MAD_Hz=11.314 in 2525 queries
+Total frequency range: 45000.012 Hz
+z: 0.250 # noise 0.000200mm, MAD_Hz=11.000
+z: 0.530 # noise 0.000300mm, MAD_Hz=12.000
+z: 1.010 # noise 0.000400mm, MAD_Hz=14.000
+z: 2.010 # noise 0.000600mm, MAD_Hz=12.000
+z: 3.010 # noise 0.000700mm, MAD_Hz=9.000
+```
+issue a `SAVE_CONFIG` command to save the results to
+the printer.cfg and restart.
+
+After initial calibration it is a good idea to verify that the
+`x_offset` and `y_offset` are accurate. Follow the steps to
+[calibrate probe x and y offsets](Probe_Calibrate.md#calibrating-probe-x-and-y-offsets).
+If either the `x_offset` or `y_offset` is modified then be sure to run
+the `PROBE_EDDY_CURRENT_CALIBRATE` command (as described above) after
+making the change.
+
+Note that eddy current sensors are susceptible to "thermal drift".
+That is, changes in temperature can result in changes in reported Z
+height. Changes in either the bed surface temperature or sensor
+hardware temperature can alter the results. Therefore, for best
+results the calibration done here and the subsequent probing that
+utilizes that calibration should be done at the same temperature.
+
+### Performing initial calibration when homing with probe
+
+It is possible to use an eddy current probe to home a Z axis. To use
+this process, set the `[stepper_z]` config section `endstop_pin` to
+`probe:z_virtual_endstop`.
+
+In order to home with an eddy probe it is necessary to first calibrate
+the probe via the `PROBE_EDDY_CURRENT_CALIBRATE` command. However,
+that command requires that the printer be homed first.
+
+The following steps may be used to avoid this circular dependency for
+the very first calibration:
+
+1. Define a `[probe_eddy_current]` config section in the printer.cfg
+   file as described in the [configuration section](#configuration).
+
+2. Make sure a [force move](Config_Reference.md#force_move) section is
+   defined and ensure its `enable_force_move` option is present and
+   set to true.
+
+3. Manually adjust the carriages so that the toolhead is near the
+   center of the bed and roughly 20mm away from the bed. Issue
+   `LDC_CALIBRATE_DRIVE_CURRENT CHIP=<config_name>` and `SAVE_CONFIG`
+   commands as described in the
+   [calibrating drive current section](#calibrating-drive-current).
+
+4. Manually move the toolhead so that it is roughly 20mm away from the
+   bed and home the printer's X and Y axes. This is typically done
+   with a `G28 X0 Y0` command. Command the toolhead X and Y position
+   so that the toolhead is roughly over the center of the bed. This is
+   typically done with a command like `G1 X50 Y50` (using appropriate
+   XY values for the printer).
+
+5. Manually adjust the bed so that it is mostly flat relative to the
+   toolhead XY carriages (if necessary). Manually adjust the Z
+   carriage so that the nozzle is roughly 20mm from the bed and issue
+   a `SET_STEPPER_ENABLE STEPPER=stepper_z` command. Issue a
+   `SET_KINEMATIC_POSITION Z=25` command followed by a
+   `PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe` command.
+   Important - after issuing these commands the printer will be able
+   to move in the Z direction, but it does not know the actual Z
+   position. Care must be taken to avoid movement requests that may
+   cause the toolhead to descend into the bed.
+
+6. Complete the eddy probe calibration as described in the
+   [calibrating z heights section](#calibrating-z-heights). Issue a
+   `SAVE_CONFIG` command upon completion.
+
+These steps are only needed to obtain an initial configuration. If one
+needs to rerun `PROBE_EDDY_CURRENT_CALIBRATE` in the future then the
+normal mechanism should be possible once this initial configuration is
+available.
+
 ## Probing mechanisms
 
 Unlike traditional bed probes an eddy current sensor supports four
@@ -203,70 +320,6 @@ hardware.
 
 A "tap" probe may be initiated with something like `PROBE METHOD=tap`.
 
-## Configuration
-
-To configure an eddy current probe, start by declaring a
-[probe_eddy_current config section](Config_Reference.md#probe_eddy_current)
-in the printer.cfg file. It is recommended to set `descend_z` to
-0.5mm. It is typical for the sensor to require an `x_offset` and
-`y_offset`. If these values are not known, one should estimate the
-values during initial calibration.
-
-Then restart the printer and proceed to the following calibration
-steps.
-
-### Calibrating drive current
-
-The first step in calibration is to determine the appropriate
-DRIVE_CURRENT for the sensor. Home the printer and navigate the
-toolhead so that the sensor is near the center of the bed and is about
-20mm above the bed. Then issue an `LDC_CALIBRATE_DRIVE_CURRENT
-CHIP=<config_name>` command. For example, if the config section was
-named `[probe_eddy_current my_eddy_probe]` then one would run
-`LDC_CALIBRATE_DRIVE_CURRENT CHIP=my_eddy_probe`. This command should
-complete in a few seconds.  After it completes, issue a `SAVE_CONFIG`
-command to save the results to the printer.cfg and restart.
-
-### Calibrating Z heights
-
-The second step in calibration is to correlate the sensor readings to
-the corresponding Z heights. Home the printer and navigate the
-toolhead so that the nozzle is near the center of the bed. Then run a
-`PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe` command. Once the
-tool starts, follow the steps described at
-["the paper test"](Bed_Level.md#the-paper-test) to determine the
-actual distance between the nozzle and bed at the given location. Once
-those steps are complete one can `ACCEPT` the position. The tool will
-then move the toolhead so that the sensor is above the point where the
-nozzle used to be and run a series of movements to correlate the
-sensor to Z positions. This will take a couple of minutes. After the
-tool completes it will output the sensor performance data:
-```
-probe_eddy_current: noise 0.000642mm, MAD_Hz=11.314 in 2525 queries
-Total frequency range: 45000.012 Hz
-z: 0.250 # noise 0.000200mm, MAD_Hz=11.000
-z: 0.530 # noise 0.000300mm, MAD_Hz=12.000
-z: 1.010 # noise 0.000400mm, MAD_Hz=14.000
-z: 2.010 # noise 0.000600mm, MAD_Hz=12.000
-z: 3.010 # noise 0.000700mm, MAD_Hz=9.000
-```
-issue a `SAVE_CONFIG` command to save the results to
-the printer.cfg and restart.
-
-After initial calibration it is a good idea to verify that the
-`x_offset` and `y_offset` are accurate. Follow the steps to
-[calibrate probe x and y offsets](Probe_Calibrate.md#calibrating-probe-x-and-y-offsets).
-If either the `x_offset` or `y_offset` is modified then be sure to run
-the `PROBE_EDDY_CURRENT_CALIBRATE` command (as described above) after
-making the change.
-
-Note that eddy current sensors are susceptible to "thermal drift".
-That is, changes in temperature can result in changes in reported Z
-height. Changes in either the bed surface temperature or sensor
-hardware temperature can alter the results. Therefore, for best
-results the calibration done here and the subsequent probing that
-utilizes that calibration should be done at the same temperature.
-
 ### Tap calibration
 
 In order to utilize "tap" probing it is necessary to configure some
@@ -380,58 +433,31 @@ In either case, it is recommended to arrange for similar printer
 temperatures between Z height calibration and subsequent default,
 "scan", and "rapid_scan" probe attempts.
 
-### Performing initial calibration when homing with probe
+### Possible tap errors
 
-It is possible to use an eddy current probe to home a Z axis. To use
-this process, set the `[stepper_z]` config section `endstop_pin` to
-`probe:z_virtual_endstop`.
-
-In order to home with an eddy probe it is necessary to first calibrate
-the probe via the `PROBE_EDDY_CURRENT_CALIBRATE` command. However,
-that command requires that the printer be homed first.
-
-The following steps may be used to avoid this circular dependency for
-the very first calibration:
-
-1. Define a `[probe_eddy_current]` config section in the printer.cfg
-   file as described in the [configuration section](#configuration).
-
-2. Make sure a [force move](Config_Reference.md#force_move) section is
-   defined and ensure its `enable_force_move` option is present and
-   set to true.
-
-3. Manually adjust the carriages so that the toolhead is near the
-   center of the bed and roughly 20mm away from the bed. Issue
-   `LDC_CALIBRATE_DRIVE_CURRENT CHIP=<config_name>` and `SAVE_CONFIG`
-   commands as described in the
-   [calibrating drive current section](#calibrating-drive-current).
-
-4. Manually move the toolhead so that it is roughly 20mm away from the
-   bed and home the printer's X and Y axes. This is typically done
-   with a `G28 X0 Y0` command. Command the toolhead X and Y position
-   so that the toolhead is roughly over the center of the bed. This is
-   typically done with a command like `G1 X50 Y50` (using appropriate
-   XY values for the printer).
-
-5. Manually adjust the bed so that it is mostly flat relative to the
-   toolhead XY carriages (if necessary). Manually adjust the Z
-   carriage so that the nozzle is roughly 20mm from the bed and issue
-   a `SET_STEPPER_ENABLE STEPPER=stepper_z` command. Issue a
-   `SET_KINEMATIC_POSITION Z=25` command followed by a
-   `PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe` command.
-   Important - after issuing these commands the printer will be able
-   to move in the Z direction, but it does not know the actual Z
-   position. Care must be taken to avoid movement requests that may
-   cause the toolhead to descend into the bed.
-
-6. Complete the eddy probe calibration as described in the
-   [calibrating z heights section](#calibrating-z-heights). Issue a
-   `SAVE_CONFIG` command upon completion.
-
-These steps are only needed to obtain an initial configuration. If one
-needs to rerun `PROBE_EDDY_CURRENT_CALIBRATE` in the future then the
-normal mechanism should be possible once this initial configuration is
-available.
+- insufficient lift (A vs B) - too small Z window received by the code
+  - LIFT_SPEED/printer.max_z_velocity too low - must be at least 2.5
+    Recommended >0.5 RPS. For motor cogging reasons.
+  - printer.max_z_accel too low - must be larger 35 mm/s^2.
+    Recommended 300 mm/s^2.
+  - SAMPLE_RETRACT_DIST too low
+    Recommended >2 mm.
+- no contact found at z=Z (slope delta A vs B) - retraction analysis outputs
+  not expected data. Often toolhead has stopped in mid-air
+  because of the measurement noise.
+  - Too high printer.max_z_accel - Z resonances, consider Z input shaper
+  - Mechanical vibrations - ex. toolhead fan
+  - Sensor noise (elevated chamber/bed temperature)
+  - Increase of tap_threshold normally allows to alleviate symptoms
+- invalid depress distance (Z vs A:B)
+  - if Z < A
+    - tap_threshold too low
+    - PROBE_SPEED too low
+    - printer.max_z_accel too low
+  - if Z > B
+    - Large toolhead tilt (mechanical/installation issue)
+    - PROBE_SPEED too high
+    - tap_threshold too high
 
 ## Thermal Drift Calibration
 
@@ -465,6 +491,8 @@ manually added to `drift_calibration` option of the `[probe_eddy_current]`
 section. If they do not, or if the stock calibration does not perform well on
 your system, the `temperature_probe` module offers a manual calibration
 procedure via the `TEMPERATURE_PROBE_CALIBRATE` gcode command.
+
+### Thermal drift calibration procedure
 
 Prior to performing calibration the user should have an idea of what the
 maximum attainable temperature probe coil temperature is.  This temperature
@@ -523,6 +551,8 @@ to perform thermal drift calibration:
 As one may conclude, the calibration process outlined above is more challenging
 and time consuming than most other procedures.  It may require practice and several attempts to achieve an optimal calibration.
 
+### Automating thermal drift calibration with tap
+
 If "tap" probing has been configured (see
 [tap calibration](#tap-calibration)), the manual probes may be
 automated by adding `MANUAL_METHOD=tap` to the
@@ -537,7 +567,7 @@ coil.
 
 ## Errors description
 
-### Possible homing errors and actionables:
+### Possible homing errors
 
 - Sensor error
   - Check logs for detailed error
@@ -547,7 +577,8 @@ coil.
 - Invalid read data
   - Same as I2C
 
-Possible sensor errors and actionables:
+### Possible sensor errors
+
 - Frequency over valid hard range
   - Check frequency configuration
   - Hardware fault
@@ -569,29 +600,3 @@ You can try to redo the `LDC_CALIBRATE_DRIVE_CURRENT` calibration at work
 temperature or increase `reg_drive_current` by 1-2 from the calibrated value.
 
 Generally, it is like an engine check light. It may indicate an issue.
-
-### Possible TAP errors and actionables:
-
-- insufficient lift (A vs B) - too small Z window received by the code
-  - LIFT_SPEED/printer.max_z_velocity too low - must be at least 2.5
-    Recommended >0.5 RPS. For motor cogging reasons.
-  - printer.max_z_accel too low - must be larger 35 mm/s^2.
-    Recommended 300 mm/s^2.
-  - SAMPLE_RETRACT_DIST too low
-    Recommended >2 mm.
-- no contact found at z=Z (slope delta A vs B) - retraction analysis outputs
-  not expected data. Often toolhead has stopped in mid-air
-  because of the measurement noise.
-  - Too high printer.max_z_accel - Z resonances, consider Z input shaper
-  - Mechanical vibrations - ex. toolhead fan
-  - Sensor noise (elevated chamber/bed temperature)
-  - Increase of tap_threshold normally allows to alleviate symptoms
-- invalid depress distance (Z vs A:B)
-  - if Z < A
-    - tap_threshold too low
-    - PROBE_SPEED too low
-    - printer.max_z_accel too low
-  - if Z > B
-    - Large toolhead tilt (mechanical/installation issue)
-    - PROBE_SPEED too high
-    - tap_threshold too high
