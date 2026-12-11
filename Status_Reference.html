@@ -1087,6 +1087,13 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#probe_accuracy" class="md-nav__link">
+    probe_accuracy
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#pwm_cycle_time" class="md-nav__link">
     pwm_cycle_time
   </a>
@@ -1967,6 +1974,13 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#probe_accuracy" class="md-nav__link">
+    probe_accuracy
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#pwm_cycle_time" class="md-nav__link">
     pwm_cycle_time
   </a>
@@ -2562,6 +2576,19 @@ is defined):</p>
   run prior to the macro containing this reference.</li>
 <li><code>last_z_result</code>: This value is deprecated; it will be removed in the
   near future.</li>
+</ul>
+<h2 id="probe_accuracy">probe_accuracy<a class="headerlink" href="#probe_accuracy" title="Permanent link">&para;</a></h2>
+<p>The following information is available in the <code>probe_accuracy</code> object
+(this object is available if a probe is defined). It contains the
+results of the last successful <code>PROBE_ACCURACY</code> command. Note, if this
+is used in a macro, due to the order of template expansion, the
+<code>PROBE_ACCURACY</code> command must be run prior to the macro containing
+this reference.</p>
+<ul>
+<li><code>samples</code>: A list with the result of each probe sample (empty if the
+  command has not been run). Each result is encoded as a
+  <a href="#accessing-coordinates">coordinate</a> using the same convention as
+  <code>probe.last_probe_position</code>.</li>
 </ul>
 <h2 id="pwm_cycle_time">pwm_cycle_time<a class="headerlink" href="#pwm_cycle_time" title="Permanent link">&para;</a></h2>
 <p>The following information is available in
