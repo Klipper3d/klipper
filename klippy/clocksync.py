@@ -119,7 +119,9 @@ class ClockSync:
             # sent_time unknown because of 'get_clock' retransmit
             return
         # Update sent_time to clock regression
-        ret = self._update_regression(sent_time, clock)
+        half_rtt = .5 * (receive_time - sent_time)
+        time_at_clock = sent_time + half_rtt
+        ret = self._update_regression(time_at_clock, clock)
         if not ret:
             # Message is an "outlier" and should be discarded
             return
@@ -130,8 +132,7 @@ class ClockSync:
         self.serial.set_clock_est(new_freq, receive_time, clock)
         # Update time translation (mainly for multi-mcu synchronization)
         self._update_best_rtt(sent_time, receive_time)
-        self.clock_est = (self.time_avg + self.min_half_rtt,
-                          self.clock_avg, new_freq)
+        self.clock_est = (self.time_avg, self.clock_avg, new_freq)
     # clock frequency conversions
     def print_time_to_clock(self, print_time):
         return int(print_time * self.mcu_freq)
