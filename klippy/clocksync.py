@@ -7,7 +7,6 @@ import logging, math
 
 RTT_AGE = .000010 / (60. * 60.)
 DECAY = 1. / 30.
-TRANSMIT_EXTRA = .001
 
 class ClockSync:
     def __init__(self, reactor):
@@ -126,9 +125,9 @@ class ClockSync:
             return
         # Update serialqueue message release timing
         new_freq = self.clock_covariance / self.time_variance
-        pred_stddev = math.sqrt(self.prediction_variance)
-        self.serial.set_clock_est(new_freq, self.time_avg + TRANSMIT_EXTRA,
-                                  int(self.clock_avg - 3. * pred_stddev))
+        # The T_recv > T_clock > T_send
+        # T_recv - T_clock is the "safe" positive offset
+        self.serial.set_clock_est(new_freq, receive_time, clock)
         # Update time translation (mainly for multi-mcu synchronization)
         self._update_best_rtt(sent_time, receive_time)
         self.clock_est = (self.time_avg + self.min_half_rtt,
