@@ -5,7 +5,6 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging, math
 
-RTT_AGE = .000010 / (60. * 60.)
 DECAY = 1. / 30.
 TRANSMIT_EXTRA = .001
 
@@ -26,9 +25,6 @@ class ClockSync:
         self.time_avg = self.time_variance = 0.
         self.clock_avg = self.clock_covariance = 0.
         self.residual_variance = 0.
-        # Minimum round-trip-time tracking (bg thread)
-        self.min_half_rtt = 999999999.9
-        self.min_rtt_time = 0.
         # System clock to mcu clock estimation (updated in bg thread)
         self.clock_est = (0., 0., 0.)
     def connect(self, serial):
@@ -106,15 +102,6 @@ class ClockSync:
                                   + (decay * (clock - exp_clock)
                                      * (clock - new_exp_clock)))
         return new_freq, math.sqrt(max(0., self.residual_variance))
-    def _update_best_rtt(self, sent_time, receive_time):
-        # Check if this is the best round-trip-time seen so far
-        half_rtt = .5 * (receive_time - sent_time)
-        aged_rtt = (sent_time - self.min_rtt_time) * RTT_AGE
-        if half_rtt < self.min_half_rtt + aged_rtt:
-            self.min_half_rtt = half_rtt
-            self.min_rtt_time = sent_time
-            logging.debug("new minimum rtt %.3f: hrtt=%.6f freq=%d",
-                          sent_time, half_rtt, self.clock_est[2])
     def _handle_clock(self, params):
         self.queries_pending = 0
         # Extend clock to 64bit
@@ -136,8 +123,7 @@ class ClockSync:
         self.serial.set_clock_est(new_freq, self.time_avg + TRANSMIT_EXTRA,
                                   int(self.clock_avg - 3. * new_dev))
         # Update time translation (mainly for multi-mcu synchronization)
-        self._update_best_rtt(sent_time, receive_time)
-        self.clock_est = (self.time_avg + self.min_half_rtt,
+        self.clock_est = (self.time_avg + .5 * self.rtt_avg,
                           self.clock_avg, new_freq)
     # clock frequency conversions
     def print_time_to_clock(self, print_time):
@@ -164,12 +150,11 @@ class ClockSync:
     def dump_debug(self):
         sample_time, clock, freq = self.clock_est
         return ("clocksync state: mcu_freq=%d last_clock=%d"
-                " clock_est=(%.3f %d %.3f) min_half_rtt=%.6f min_rtt_time=%.3f"
-                " time_avg=%.3f(%.3f) clock_avg=%.3f(%.3f)"
+                " clock_est=(%.3f %d %.3f)"
+                " rtt_weighted=%.6f time_avg=%.3f(%.3f) clock_avg=%.3f(%.3f)"
                 " pred_variance=%.3f" % (
                     self.mcu_freq, self.last_clock, sample_time, clock, freq,
-                    self.min_half_rtt, self.min_rtt_time,
-                    self.time_avg, self.time_variance,
+                    self.rtt_avg, self.time_avg, self.time_variance,
                     self.clock_avg, self.clock_covariance,
                     self.residual_variance))
     def stats(self, eventtime):
