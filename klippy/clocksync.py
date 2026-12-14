@@ -39,8 +39,8 @@ class ClockSync:
         self.clock_avg = self.last_clock
         sent_time = params['#sent_time']
         receive_time = params['#receive_time']
-        self.rtt_avg = receive_time - sent_time
-        self.time_avg = sent_time
+        self.rtt_avg = rtt = receive_time - sent_time
+        self.time_avg = sent_time + .5 * rtt
         self.clock_est = (self.time_avg, self.clock_avg, self.mcu_freq)
         self.residual_variance = 0.
         self.raw_rtt_avg = 999999.9
@@ -118,13 +118,13 @@ class ClockSync:
         rtt = max(0.000000001, receive_time - sent_time)
         weight = self._update_rtt(rtt)
         # Update time to clock regression
-        new_freq, new_dev = self._update_regression(sent_time, clock, weight)
+        sample_time = sent_time + .5 * rtt
+        new_freq, new_dev = self._update_regression(sample_time, clock, weight)
         # Update serialqueue message release timing
         self.serial.set_clock_est(new_freq, self.time_avg + TRANSMIT_EXTRA,
                                   int(self.clock_avg - 3. * new_dev))
         # Update time translation (mainly for multi-mcu synchronization)
-        self.clock_est = (self.time_avg + .5 * self.rtt_avg,
-                          self.clock_avg, new_freq)
+        self.clock_est = (self.time_avg, self.clock_avg, new_freq)
     # clock frequency conversions
     def print_time_to_clock(self, print_time):
         return int(print_time * self.mcu_freq)
