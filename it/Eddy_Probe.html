@@ -1384,6 +1384,13 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#using-tap-for-z-height-calibration" class="md-nav__link">
+    Using tap for Z height calibration
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#performing-initial-calibration-when-homing-with-probe" class="md-nav__link">
     Performing initial calibration when homing with probe
   </a>
@@ -1400,6 +1407,26 @@
     Thermal Drift Calibration
   </a>
   
+    <nav class="md-nav" aria-label="Thermal Drift Calibration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#thermal-drift-calibration-procedure" class="md-nav__link">
+    Thermal drift calibration procedure
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#automating-thermal-drift-calibration-with-tap" class="md-nav__link">
+    Automating thermal drift calibration with tap
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1411,15 +1438,22 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#possible-homing-errors-and-actionables" class="md-nav__link">
-    Possible homing errors and actionables:
+  <a href="#possible-homing-errors" class="md-nav__link">
+    Possible homing errors
   </a>
   
 </li>
         
           <li class="md-nav__item">
-  <a href="#possible-tap-errors-and-actionables" class="md-nav__link">
-    Possible TAP errors and actionables:
+  <a href="#possible-sensor-errors" class="md-nav__link">
+    Possible sensor errors
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#possible-tap-errors" class="md-nav__link">
+    Possible tap errors
   </a>
   
 </li>
@@ -1570,6 +1604,13 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#using-tap-for-z-height-calibration" class="md-nav__link">
+    Using tap for Z height calibration
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#performing-initial-calibration-when-homing-with-probe" class="md-nav__link">
     Performing initial calibration when homing with probe
   </a>
@@ -1586,6 +1627,26 @@
     Thermal Drift Calibration
   </a>
   
+    <nav class="md-nav" aria-label="Thermal Drift Calibration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#thermal-drift-calibration-procedure" class="md-nav__link">
+    Thermal drift calibration procedure
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#automating-thermal-drift-calibration-with-tap" class="md-nav__link">
+    Automating thermal drift calibration with tap
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1597,15 +1658,22 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#possible-homing-errors-and-actionables" class="md-nav__link">
-    Possible homing errors and actionables:
+  <a href="#possible-homing-errors" class="md-nav__link">
+    Possible homing errors
   </a>
   
 </li>
         
           <li class="md-nav__item">
-  <a href="#possible-tap-errors-and-actionables" class="md-nav__link">
-    Possible TAP errors and actionables:
+  <a href="#possible-sensor-errors" class="md-nav__link">
+    Possible sensor errors
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#possible-tap-errors" class="md-nav__link">
+    Possible tap errors
   </a>
   
 </li>
@@ -1733,6 +1801,11 @@ z: 3.010 # noise 0.000700mm, MAD_Hz=9.000
 <p>If any of the steps above did not succeed then it may be necessary to troubleshoot and manually determine an appropriate <code>tap_threshold</code>. This is done by running commands of the form: <code>PROBE METHOD=tap TAP_THRESHOLD=&lt;value&gt;</code> Where <code>&lt;value&gt;</code> is a threshold to test.</p>
 <p>In general, if a probe attempt halts before making contact with the bed, then this indicates that the provided <code>TAP_THRESHOLD</code> parameter is too low. Try increasing it by about 10% and retry. Similarly, if a probe attempt does not halt after making contact with the bed then it indicates that <code>TAP_THRESHOLD</code> is too high. Consider decreasing the attempted value in half.</p>
 <p>If the automated calibration tool failed during the initial "guess" stage, then one can use the tap_threshold value reported by the tool as a starting point for manual attempts. Once a successful probe attempt is completed then one can return to the main steps described above starting at the "refine" stage.</p>
+<h3 id="using-tap-for-z-height-calibration">Using tap for Z height calibration<a class="headerlink" href="#using-tap-for-z-height-calibration" title="Permanent link">&para;</a></h3>
+<p>Once "tap" probing has been calibrated, it is possible to perform <a href="#calibrating-z-heights">Z height calibration</a> without using the "paper test" by running <code>PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe MANUAL_METHOD=tap</code>. The tool will then use the nozzle contact point found by the "tap" as the Z=0 position.</p>
+<p>Note that one would typically run the "paper test" at room temperatures in hope that the <a href="Bed_Level.html#the-paper-test">thermal expansion of the hotend</a> is similar to the thickness of the paper.</p>
+<p>In contrast, if one calibrates the Z heights using "tap" then one would typically run the calibration at (or near) printing temperatures so that measurements are taken after thermal expansion.</p>
+<p>In either case, it is recommended to arrange for similar printer temperatures between Z height calibration and subsequent default, "scan", and "rapid_scan" probe attempts.</p>
 <h3 id="performing-initial-calibration-when-homing-with-probe">Performing initial calibration when homing with probe<a class="headerlink" href="#performing-initial-calibration-when-homing-with-probe" title="Permanent link">&para;</a></h3>
 <p>It is possible to use an eddy current probe to home a Z axis. To use this process, set the <code>[stepper_z]</code> config section <code>endstop_pin</code> to <code>probe:z_virtual_endstop</code>.</p>
 <p>In order to home with an eddy probe it is necessary to first calibrate the probe via the <code>PROBE_EDDY_CURRENT_CALIBRATE</code> command. However, that command requires that the printer be homed first.</p>
@@ -1757,6 +1830,7 @@ z: 3.010 # noise 0.000700mm, MAD_Hz=9.000
 
 <p>See the <a href="Config_Reference.html#temperature_probe">configuration reference</a> for further details on how to configure a <code>temperature_probe</code>. It is advised to configure the <code>calibration_position</code>, <code>calibration_extruder_temp</code>, <code>extruder_heating_z</code>, and <code>calibration_bed_temp</code> options, as doing so will automate some of the steps outlined below. If the printer to be calibrated is enclosed, it is strongly recommended to set the <code>max_validation_temp</code> option to a value between 100 and 120.</p>
 <p>Eddy probe manufacturers may offer a stock drift calibration that can be manually added to <code>drift_calibration</code> option of the <code>[probe_eddy_current]</code> section. If they do not, or if the stock calibration does not perform well on your system, the <code>temperature_probe</code> module offers a manual calibration procedure via the <code>TEMPERATURE_PROBE_CALIBRATE</code> gcode command.</p>
+<h3 id="thermal-drift-calibration-procedure">Thermal drift calibration procedure<a class="headerlink" href="#thermal-drift-calibration-procedure" title="Permanent link">&para;</a></h3>
 <p>Prior to performing calibration the user should have an idea of what the maximum attainable temperature probe coil temperature is. This temperature should be used to set the <code>TARGET</code> parameter of the <code>TEMPERATURE_PROBE_CALIBRATE</code> command. The goal is to calibrate across the widest temperature range possible, thus its desirable to start with the printer cold and finish with the coil at the maximum temperature it can reach.</p>
 <p>Once a <code>[temperature_probe]</code> is configured, the following steps may be taken to perform thermal drift calibration:</p>
 <ul>
@@ -1782,8 +1856,10 @@ z: 3.010 # noise 0.000700mm, MAD_Hz=9.000
 <li>When calibration is finished use <code>SAVE_CONFIG</code> to store the drift calibration.</li>
 </ul>
 <p>As one may conclude, the calibration process outlined above is more challenging and time consuming than most other procedures. It may require practice and several attempts to achieve an optimal calibration.</p>
+<h3 id="automating-thermal-drift-calibration-with-tap">Automating thermal drift calibration with tap<a class="headerlink" href="#automating-thermal-drift-calibration-with-tap" title="Permanent link">&para;</a></h3>
+<p>If "tap" probing has been configured (see <a href="#tap-calibration">tap calibration</a>), the manual probes may be automated by adding <code>MANUAL_METHOD=tap</code> to the <code>TEMPERATURE_PROBE_CALIBRATE</code> command (for example, <code>TEMPERATURE_PROBE_CALIBRATE PROBE=my_probe TARGET=80 MANUAL_METHOD=tap</code>). Each sample then starts with a "tap" probe at the calibration position instead of a "paper test", and subsequent samples are taken without user interaction as the coil temperature rises. The nozzle must be clean, and the probe coil must also be above the bed at the calibration position, as the "tap" is detected with the probe coil.</p>
 <h2 id="errors-description">Errors description<a class="headerlink" href="#errors-description" title="Permanent link">&para;</a></h2>
-<h3 id="possible-homing-errors-and-actionables">Possible homing errors and actionables:<a class="headerlink" href="#possible-homing-errors-and-actionables" title="Permanent link">&para;</a></h3>
+<h3 id="possible-homing-errors">Possible homing errors<a class="headerlink" href="#possible-homing-errors" title="Permanent link">&para;</a></h3>
 <ul>
 <li>Sensor error<ul>
 <li>Check logs for detailed error</li>
@@ -1799,7 +1875,7 @@ z: 3.010 # noise 0.000700mm, MAD_Hz=9.000
 </ul>
 </li>
 </ul>
-<p>Possible sensor errors and actionables:</p>
+<h3 id="possible-sensor-errors">Possible sensor errors<a class="headerlink" href="#possible-sensor-errors" title="Permanent link">&para;</a></h3>
 <ul>
 <li>Frequency over valid hard range<ul>
 <li>Check frequency configuration</li>
@@ -1825,7 +1901,7 @@ z: 3.010 # noise 0.000700mm, MAD_Hz=9.000
 <p>On some sensors, it is not possible to completely avoid amplitude warning indicator.</p>
 <p>You can try to redo the <code>LDC_CALIBRATE_DRIVE_CURRENT</code> calibration at work temperature or increase <code>reg_drive_current</code> by 1-2 from the calibrated value.</p>
 <p>Generally, it is like an engine check light. It may indicate an issue.</p>
-<h3 id="possible-tap-errors-and-actionables">Possible TAP errors and actionables:<a class="headerlink" href="#possible-tap-errors-and-actionables" title="Permanent link">&para;</a></h3>
+<h3 id="possible-tap-errors">Possible tap errors<a class="headerlink" href="#possible-tap-errors" title="Permanent link">&para;</a></h3>
 <ul>
 <li>insufficient lift (A vs B) - too small Z window received by the code<ul>
 <li>LIFT_SPEED/printer.max_z_velocity too low - must be at least 2.5 Recommended &gt;0.5 RPS. For motor cogging reasons.</li>
