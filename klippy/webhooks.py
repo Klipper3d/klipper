@@ -475,11 +475,19 @@ class QueryStatusHelper:
         self.pending_queries = []
         self.query_timer = None
         self.last_query = {}
+        self.subscription_refresh_time = SUBSCRIPTION_REFRESH_TIME
         # Register webhooks
         webhooks = printer.lookup_object('webhooks')
         webhooks.register_endpoint("objects/list", self._handle_list)
         webhooks.register_endpoint("objects/query", self._handle_query)
         webhooks.register_endpoint("objects/subscribe", self._handle_subscribe)
+    def configure(self, config):
+        # Optional [webhooks] subscription_refresh_time override
+        if config.has_section('webhooks'):
+            section = config.getsection('webhooks')
+            self.subscription_refresh_time = section.getfloat(
+                'subscription_refresh_time', self.subscription_refresh_time,
+                minval=0.01)
     def _handle_list(self, web_request):
         objects = [n for n, o in self.printer.lookup_objects()
                    if hasattr(o, 'get_status')]
@@ -553,7 +561,7 @@ class QueryStatusHelper:
             reactor.unregister_timer(self.query_timer)
             self.query_timer = None
             return reactor.NEVER
-        return eventtime + SUBSCRIPTION_REFRESH_TIME
+        return eventtime + self.subscription_refresh_time
     def _handle_query(self, web_request, is_subscribe=False):
         objects = web_request.get_dict('objects')
         # Validate subscription format
@@ -587,4 +595,8 @@ class QueryStatusHelper:
 def add_early_printer_objects(printer):
     printer.add_object('webhooks', WebHooks(printer))
     GCodeHelper(printer)
-    QueryStatusHelper(printer)
+    printer.add_object('query_status_helper', QueryStatusHelper(printer))
+
+def add_printer_objects(config):
+    printer = config.get_printer()
+    printer.lookup_object('query_status_helper').configure(config)
