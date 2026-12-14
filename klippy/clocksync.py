@@ -20,11 +20,12 @@ class ClockSync:
         self.queries_pending = 0
         # 32bit to 64bit clock conversions (updated in bg thread)
         self.last_clock = 0
-        # Linear regression of mcu clock and system sent_time (bg thread)
+        # Round-trip-time tracking (bg thread)
+        self.raw_rtt_avg = self.rtt_avg = 0.
+        # Linear regression of mcu clock and system time (bg thread)
         self.time_avg = self.time_variance = 0.
         self.clock_avg = self.clock_covariance = 0.
-        self.prediction_variance = 0.
-        self.last_prediction_time = 0.
+        self.residual_variance = 0.
         # Minimum round-trip-time tracking (bg thread)
         self.min_half_rtt = 999999999.9
         self.min_rtt_time = 0.
@@ -40,15 +41,19 @@ class ClockSync:
                 break
         self.last_clock = (params['high'] << 32) | params['clock']
         self.clock_avg = self.last_clock
-        self.time_avg = params['#sent_time']
+        sent_time = params['#sent_time']
+        receive_time = params['#receive_time']
+        self.rtt_avg = receive_time - sent_time
+        self.time_avg = sent_time
         self.clock_est = (self.time_avg, self.clock_avg, self.mcu_freq)
-        self.prediction_variance = (.001 * self.mcu_freq)**2
+        self.residual_variance = 0.
+        self.raw_rtt_avg = 999999.9
         # Enable periodic get_clock timer
         for i in range(8):
             self.reactor.pause(self.reactor.monotonic() + 0.050)
-            self.last_prediction_time = -9999.
             params = serial.send_with_response('get_clock', 'clock')
             self._handle_clock(params)
+        self.raw_rtt_avg = self.rtt_avg
         self.get_clock_cmd = serial.get_msgparser().create_command('get_clock')
         self.cmd_queue = serial.alloc_command_queue()
         serial.register_response(self._handle_clock, 'clock')
@@ -68,39 +73,39 @@ class ClockSync:
         # Use an unusual time for the next event so clock messages
         # don't resonate with other periodic events.
         return eventtime + .9839
-    def _update_regression(self, sent_time, clock):
-        # Calculate expected clock using existing time/clock regression
+    def _update_rtt(self, rtt):
+        # Calculate weight (give lower weight to high latency messages)
+        weight = max(0., min(1., (self.raw_rtt_avg / rtt)**2))
+        # Update raw round-trip-time statistics (not weighted)
+        diff_raw_rtt = rtt - self.raw_rtt_avg
+        self.raw_rtt_avg += DECAY * diff_raw_rtt
+        # Update weighted round-trip-time statistics
+        decay = DECAY * weight
+        diff_rtt = rtt - self.rtt_avg
+        self.rtt_avg += decay * diff_rtt
+        return weight
+    def _update_regression(self, sample_time, clock, weight):
+        # Calculate expected clock for the given sample_time
         old_freq = self.clock_est[2] # self.clock_covariance/self.time_variance
-        exp_clock = (sent_time - self.time_avg) * old_freq + self.clock_avg
-        # Track prediction accuracy and filter out extreme outliers
-        clock_diff2 = (clock - exp_clock)**2
-        if (clock_diff2 > 25. * self.prediction_variance
-            and clock_diff2 > (.000500 * self.mcu_freq)**2):
-            if clock > exp_clock and sent_time < self.last_prediction_time+10.:
-                logging.debug("Ignoring clock sample %.3f:"
-                              " freq=%d diff=%d stddev=%.3f",
-                              sent_time, old_freq, clock - exp_clock,
-                              math.sqrt(self.prediction_variance))
-                return False
-            logging.info("Resetting prediction variance %.3f:"
-                         " freq=%d diff=%d stddev=%.3f",
-                         sent_time, old_freq, clock - exp_clock,
-                         math.sqrt(self.prediction_variance))
-            self.prediction_variance = (.001 * self.mcu_freq)**2
-        else:
-            self.last_prediction_time = sent_time
-            self.prediction_variance = (
-                (1. - DECAY) * (self.prediction_variance + clock_diff2 * DECAY))
-        # Add clock and sent_time to linear regression
-        diff_sent_time = sent_time - self.time_avg
-        self.time_avg += DECAY * diff_sent_time
-        self.time_variance = (1. - DECAY) * (
-            self.time_variance + diff_sent_time**2 * DECAY)
+        exp_clock = (sample_time - self.time_avg) * old_freq + self.clock_avg
+        # Add clock and sample_time to linear regression
+        decay = DECAY * weight
+        omdecay = 1. - decay
+        diff_time = sample_time - self.time_avg
+        self.time_avg += decay * diff_time
+        self.time_variance = omdecay * (
+            self.time_variance + diff_time**2 * decay)
         diff_clock = clock - self.clock_avg
-        self.clock_avg += DECAY * diff_clock
-        self.clock_covariance = (1. - DECAY) * (
-            self.clock_covariance + diff_sent_time * diff_clock * DECAY)
-        return True
+        self.clock_avg += decay * diff_clock
+        self.clock_covariance = omdecay * (
+            self.clock_covariance + diff_time * diff_clock * decay)
+        # Calculate new expected clock and track residual errors
+        new_freq = self.clock_covariance/self.time_variance
+        new_exp_clock = (sample_time - self.time_avg)*new_freq + self.clock_avg
+        self.residual_variance = (omdecay * self.residual_variance
+                                  + (decay * (clock - exp_clock)
+                                     * (clock - new_exp_clock)))
+        return new_freq, math.sqrt(max(0., self.residual_variance))
     def _update_best_rtt(self, sent_time, receive_time):
         # Check if this is the best round-trip-time seen so far
         half_rtt = .5 * (receive_time - sent_time)
@@ -122,16 +127,14 @@ class ClockSync:
         if not sent_time:
             # sent_time unknown because of 'get_clock' retransmit
             return
-        # Update sent_time to clock regression
-        ret = self._update_regression(sent_time, clock)
-        if not ret:
-            # Message is an "outlier" and should be discarded
-            return
+        # Track round-trip-time
+        rtt = max(0.000000001, receive_time - sent_time)
+        weight = self._update_rtt(rtt)
+        # Update time to clock regression
+        new_freq, new_dev = self._update_regression(sent_time, clock, weight)
         # Update serialqueue message release timing
-        new_freq = self.clock_covariance / self.time_variance
-        pred_stddev = math.sqrt(self.prediction_variance)
         self.serial.set_clock_est(new_freq, self.time_avg + TRANSMIT_EXTRA,
-                                  int(self.clock_avg - 3. * pred_stddev))
+                                  int(self.clock_avg - 3. * new_dev))
         # Update time translation (mainly for multi-mcu synchronization)
         self._update_best_rtt(sent_time, receive_time)
         self.clock_est = (self.time_avg + self.min_half_rtt,
@@ -168,7 +171,7 @@ class ClockSync:
                     self.min_half_rtt, self.min_rtt_time,
                     self.time_avg, self.time_variance,
                     self.clock_avg, self.clock_covariance,
-                    self.prediction_variance))
+                    self.residual_variance))
     def stats(self, eventtime):
         sample_time, clock, freq = self.clock_est
         return "freq=%d" % (freq,)
