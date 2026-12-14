@@ -702,12 +702,10 @@ movement commands until the toolhead is at 0, 0, 0 and then issue a
 Use `M666 F0` to disable and `M666 F1` to enable flex compensation at
 runtime without restarting the printer.
 
-When the machine starts, flex compensation is disabled. To enable:
- 1. Tighten lines so they are just barely not sagging.
- 2. Issue `M666 F1` (or have it near the top of your .gcode file)
-
-If you don't want/need flex compensation, simply avoid issuing `M666 F1`,
-and the machine will use non-flex-compensating kinematics equations.
+A configured positive, finite intrinsic rope EA enables flex at startup.
+The startup calculation sets the motor coordinates without moving the ropes.
+A bare configuration has no rope EA and starts with flex off. Runtime
+`M666 F0` and `M666 F1` still apply the corresponding flex transition.
 
 
 ```
@@ -727,10 +725,9 @@ winch_anchor_mode: none
 winch_mover_weight:
 #   The mover weight in kilograms. The default is 0.
 winch_spring_constant:
-#   Approximate axial stiffness EA of the line in Newton. A line of
+#   Intrinsic axial stiffness EA of the rope in newtons. A line of
 #   length L then has spring constant winch_spring_constant/L.
-#   A rough approximation for Garda 1.1 mm line is 20000.0 N.
-#   The default is 0.
+#   Use the EA of the installed rope. The default is 0.
 winch_min_force:
 #   Algorithm-dependent pretension parameter, in Newtons per anchor.
 #   Tikhonov: soft pretension target. Forces below this value are
@@ -770,24 +767,27 @@ winch_home_tension:
 #   is 0 for each anchor.
 winch_buildup_factor:
 #   Optional spool buildup factor for the whole machine.
-#   This is the change in spool radius, in millimeters, per millimeter
-#   of line wound onto the spool. Set this to 0 to use the constant
-#   radius spool model.
+#   In mm. With payout x in axis-equivalent mm, the squared radius is
+#   R0² - winch_mechanical_advantage * winch_buildup_factor * x.
+#   For a shared drum, multiply the RRF Q by its lines-per-spool O
+#   when matching that axis. Klipper uses one buildup factor.
+#   Set this to 0 to use the constant-radius model.
 #   The default is 0.
 winch_spool_flattening:
 #   Optional radial compliance of line on a constant radius spool, in
 #   mm^2/N. Line wound at tension T onto a spool of radius R sinks
 #   T*winch_spool_flattening/R mm into the layers below, so each spool
-#   turn stores less line. 0.015 fits braided Dyneema on a 30-50 mm
-#   spool. Only used by flex compensation, and cannot be combined
-#   with winch_buildup_factor. The default is 0.
+#   turn stores less line. Use a value justified for the rope and drum.
+#   The default is 0. The current model requires winch_buildup_factor
+#   to be zero when this correction is used.
 winch_strained_spool_storage:
-#   Optional. Set to true if line keeps the stretch it was wound with
-#   on the spool (T/winch_spring_constant). Together with
-#   winch_spool_flattening, tracked moves maintain LIFO coil winding
-#   history over the winch_initial_storage_tension baseline. Only used
-#   for payout compensation when flex is active, and cannot be combined
-#   with winch_buildup_factor. The default is false.
+#   Wound rope keeps its strain (T/winch_spring_constant). This defaults
+#   to true with a positive finite intrinsic rope EA and zero buildup.
+#   Use false to explicitly disable strained storage. Whenever flattening
+#   or strained storage is configured, tracked moves maintain coil
+#   history over winch_initial_storage_tension, paying out newest first.
+#   Payout compensation acts while flex is enabled. The current model
+#   requires winch_buildup_factor to be zero for either storage correction.
 winch_initial_storage_tension:
 #   Optional direction-total tension, in Newtons per anchor, at which
 #   prewound material on the drums was stored before tracked motion (S6).

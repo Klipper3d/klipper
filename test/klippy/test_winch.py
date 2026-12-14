@@ -82,7 +82,6 @@ class WinchFlexHelperTests(unittest.TestCase):
         options = {
             'winch_anchor_mode': anchor_mode,
             'winch_mover_weight': f"{mover_weight}",
-            'winch_spring_constant': f"{spring}",
             'winch_target_force': f"{target}",
             'winch_min_force': list_str(min_force),
             'winch_max_force': list_str(max_force),
@@ -91,8 +90,11 @@ class WinchFlexHelperTests(unittest.TestCase):
             'flex_compensation_algorithm': algorithm,
             'ignore_pretension': str(ignore_pretension),
             'winch_spool_flattening': f"{spool_flattening}",
-            'winch_strained_spool_storage': str(strained_spool_storage),
         }
+        if spring is not None:
+            options['winch_spring_constant'] = str(spring)
+        if strained_spool_storage is not None:
+            options['winch_strained_spool_storage'] = str(strained_spool_storage)
         if guy_wires is not None:
             options['winch_guy_wire_lengths'] = list_str(guy_wires)
         if lines_per_axis is not None:
@@ -106,6 +108,26 @@ class WinchFlexHelperTests(unittest.TestCase):
         cfg['printer'] = options
         wrapper = configfile.ConfigWrapper(DummyPrinter(), cfg, {}, 'printer')
         return WinchFlexHelper(tuple(anchors), tuple(attachments), wrapper)
+
+    def test_spool_compensation_defaults(self):
+        anchors = FOUR_ANCHORS_DEFAULT
+        bare = self.build_helper(anchors, spring=None, strained_spool_storage=None)
+        self.assertFalse(bare.is_active())
+        self.assertFalse(bare.strained_spool_storage)
+        self.assertEqual(bare.spool_flattening, 0.)
+        known = self.build_helper(anchors, strained_spool_storage=None, home_tension=[40.] * 4)
+        self.assertTrue(known.is_active())
+        self.assertTrue(known.strained_spool_storage)
+        self.assertTrue(known.is_spool_tracked())
+        self.assertEqual(known.initial_storage_tension, [0.] * 4)
+        self.assertEqual(known.structural_compliance, [0.] * 4)
+        layered = self.build_helper(anchors, buildup_factor=.6, strained_spool_storage=None)
+        self.assertTrue(layered.is_active())
+        self.assertFalse(layered.strained_spool_storage)
+        explicit_off = self.build_helper(anchors, strained_spool_storage=False)
+        self.assertFalse(explicit_off.strained_spool_storage)
+        with self.assertRaisesRegex(configfile.error, "cannot be combined"):
+            self.build_helper(anchors, buildup_factor=.6, strained_spool_storage=True)
 
     def test_tikhonov_without_pretension_still_obeys_physical_force_limits(self):
         anchors = [(0., -1900., -280.), (1900., 0., -280.),
@@ -187,6 +209,7 @@ class WinchFlexHelperTests(unittest.TestCase):
             anchors = [(0.,-1900.,0.), (1900.,0.,0.), (0.,1900.,0.),
                        (-1900.,0.,0.), (0.,0.,height)]
             helper = self.build_helper(anchors, buildup_factor=0.)
+            helper.set_active(False)
             steppers = [ffi.gc(lib.winch_stepper_alloc(helper.ptr, i), lib.free) for i in range(5)]
             pos = (10., 20., 100.)
             motor = ffi.new('double[]', [lib.itersolve_calc_position_from_coord(stp, *pos) for stp in steppers])
@@ -961,6 +984,7 @@ class WinchFlexHelperTests(unittest.TestCase):
         kin.flex_helper = self.build_helper(
             FOUR_ANCHORS_DEFAULT, spring=ea, buildup_factor=buildup,
             guy_wires=[200.] * 4, min_force=[force] * 4, max_force=[force] * 4)
+        kin.flex_helper.set_active(False)
         kin.toolhead, kin.stepper_enable, kin.force_move = Mock(), Mock(), Mock()
         kin.toolhead.get_position.return_value = pose
         kin.pretension_speed, kin.pretension_accel = 3., 1.
@@ -1036,6 +1060,7 @@ class WinchFlexHelperTests(unittest.TestCase):
 
     def test_five_anchor_origin(self):
         helper = self.build_helper(FIVE_ANCHORS_DEFAULT)
+        helper.set_active(False)
         lengths, distances, flex = self.spool_lengths(helper, (0.0, 0.0, 0.0))
         for d, f, l in zip(distances, flex, lengths):
             self.assertAlmostEqual(f, 0.0, places=9)

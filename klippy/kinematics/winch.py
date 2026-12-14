@@ -22,7 +22,6 @@ class WinchFlexHelper:
         self._swivel_axes = tuple(swivel_axes or ((0., 0., 0.),) * self.num)
         self.origin_distances = ()
         self.ptr = None
-        self.enabled = False
         self.flex_compensation_algorithm_name = 'qp'
         self.flex_compensation_algorithm = self.ALGORITHMS[self.flex_compensation_algorithm_name]
         self.ignore_gravity = False
@@ -42,10 +41,15 @@ class WinchFlexHelper:
         if self.anchor_mode == 3 and self.num != 8:
             raise config.error("CubeCorner anchor mode requires exactly 8 anchors")
         self.buildup_factor = config.getfloat('winch_buildup_factor', 0., minval=0.)
+        self.mover_weight = config.getfloat('winch_mover_weight', 0., minval=0.)
+        self.spring_constant = config.getfloat('winch_spring_constant', 0., minval=0.)
+        # The configured spring constant is intrinsic rope EA. The bare
+        # configuration has no EA and starts without flex compensation.
+        self.enabled = 0. < self.spring_constant < math.inf
         self.spool_flattening = config.getfloat(
             'winch_spool_flattening', 0., minval=0.)
         self.strained_spool_storage = config.getboolean(
-            'winch_strained_spool_storage', False)
+            'winch_strained_spool_storage', self.enabled and not self.buildup_factor)
         if not math.isfinite(self.spool_flattening):
             raise config.error("winch_spool_flattening must be finite")
         if self.buildup_factor and (self.spool_flattening
@@ -53,10 +57,7 @@ class WinchFlexHelper:
             raise config.error(
                 "winch_buildup_factor cannot be combined with"
                 " winch_spool_flattening or winch_strained_spool_storage")
-        self.mover_weight = config.getfloat('winch_mover_weight', 0., minval=0.)
-        self.spring_constant = config.getfloat('winch_spring_constant', 0., minval=0.)
-        if (self.spool_flattening or self.strained_spool_storage) \
-                and not 0. < self.spring_constant < math.inf:
+        if (self.spool_flattening or self.strained_spool_storage) and not self.enabled:
             raise config.error(
                 "Spool flattening and strained storage need flex compensation"
                 " with a positive, finite winch_spring_constant")
