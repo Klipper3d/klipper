@@ -702,9 +702,9 @@ movement commands until the toolhead is at 0, 0, 0 and then issue a
 Use `M666 F0` to disable and `M666 F1` to enable flex compensation at
 runtime without restarting the printer.
 
-A configured positive, finite intrinsic rope EA enables flex at startup.
+A positive rope EA declared as intrinsic enables flex at startup.
 The startup calculation sets the motor coordinates without moving the ropes.
-A bare configuration has no rope EA and starts with flex off. Runtime
+Bare and legacy numeric spring configurations start with flex off. Runtime
 `M666 F0` and `M666 F1` still apply the corresponding flex transition.
 
 
@@ -725,9 +725,10 @@ winch_anchor_mode: none
 winch_mover_weight:
 #   The mover weight in kilograms. The default is 0.
 winch_spring_constant:
-#   Intrinsic axial stiffness EA of the rope in newtons. A line of
-#   length L then has spring constant winch_spring_constant/L.
-#   Use the EA of the installed rope. The default is 0.
+#   Axial stiffness in newtons. A line of length L has spring constant
+#   EA/L. Use "intrinsic 20000.0" for an independently established rope EA
+#   of 20000 N. A bare number retains legacy startup behavior and can
+#   represent an effective span stiffness. The default is 0.
 winch_min_force:
 #   Algorithm-dependent pretension parameter, in Newtons per anchor.
 #   Tikhonov: soft pretension target. Forces below this value are
@@ -782,7 +783,7 @@ winch_spool_flattening:
 #   to be zero when this correction is used.
 winch_strained_spool_storage:
 #   Wound rope keeps its strain (T/winch_spring_constant). This defaults
-#   to true with a positive finite intrinsic rope EA and zero buildup.
+#   to true with a positive EA declared intrinsic and zero buildup.
 #   Use false to explicitly disable strained storage. Whenever flattening
 #   or strained storage is configured, tracked moves maintain coil
 #   history over winch_initial_storage_tension, paying out newest first.

@@ -42,10 +42,21 @@ class WinchFlexHelper:
             raise config.error("CubeCorner anchor mode requires exactly 8 anchors")
         self.buildup_factor = config.getfloat('winch_buildup_factor', 0., minval=0.)
         self.mover_weight = config.getfloat('winch_mover_weight', 0., minval=0.)
-        self.spring_constant = config.getfloat('winch_spring_constant', 0., minval=0.)
-        # The configured spring constant is intrinsic rope EA. The bare
-        # configuration has no EA and starts without flex compensation.
-        self.enabled = 0. < self.spring_constant < math.inf
+        # Numeric values in existing configurations may be effective stiffness.
+        # An explicit intrinsic EA can select the calibrated startup behavior.
+        option = 'winch_spring_constant'
+        spring = config.get(option, '0').split()
+        intrinsic = bool(spring and spring[0] == 'intrinsic')
+        try:
+            if len(spring) != (2 if intrinsic else 1):
+                raise ValueError()
+            self.spring_constant = float(spring[-1])
+        except ValueError:
+            raise config.error("winch_spring_constant expects a number or 'intrinsic <EA>'")
+        valid_ea = 0. < self.spring_constant < math.inf
+        if not math.isfinite(self.spring_constant) or self.spring_constant < 0. or (intrinsic and not valid_ea):
+            raise config.error("winch_spring_constant must be finite and intrinsic EA must be positive")
+        self.enabled = intrinsic
         self.spool_flattening = config.getfloat(
             'winch_spool_flattening', 0., minval=0.)
         self.strained_spool_storage = config.getboolean(
@@ -57,7 +68,7 @@ class WinchFlexHelper:
             raise config.error(
                 "winch_buildup_factor cannot be combined with"
                 " winch_spool_flattening or winch_strained_spool_storage")
-        if (self.spool_flattening or self.strained_spool_storage) and not self.enabled:
+        if (self.spool_flattening or self.strained_spool_storage) and not valid_ea:
             raise config.error(
                 "Spool flattening and strained storage need flex compensation"
                 " with a positive, finite winch_spring_constant")
