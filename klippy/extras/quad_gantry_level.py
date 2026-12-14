@@ -33,7 +33,7 @@ class QuadGantryLevel:
         if len(self.probe_helper.probe_points) != 4:
             raise config.error(
                 "Need exactly 4 probe points for quad_gantry_level")
-        self.z_status = z_tilt.ZAdjustStatus(self.printer)
+        self.z_status = z_tilt.ZAdjustStatus(self.printer, self.retry_helper)
         self.z_helper = z_tilt.ZAdjustHelper(config, 4)
         self.gantry_corners = config.getlists('gantry_corners', parser=float,
                                               seps=(',', '\n'), count=2)
@@ -99,6 +99,8 @@ class QuadGantryLevel:
         z_adjust = []
         for z in z_height:
             z_adjust.append(z_ave - z)
+        self.z_status.add_iteration(positions, self.z_helper.z_steppers,
+                                    z_adjust)
 
         adjust_max = max(z_adjust)
         if adjust_max > self.max_adjust:
