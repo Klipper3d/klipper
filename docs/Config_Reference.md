@@ -5414,6 +5414,14 @@ sample_rate: 660
 #idac_1_pin: none
 #idac_2_pin: none
 #   Assign first and second current DACs to pins. Valid: none,AIn0,AIn1,AIn2,AIn3,REFP,REFN,REFP0,REFN0.
+#use_internal_temp: False
+#   Enable the chip's internal temperature sensor. When True, periodically
+#   samples the integrated diode via MUX switching. Returns temperature in C
+#   via get_status(). Polling interval ~1 Hz. Default: False.
+#conversion_mode: sync
+#   Conversion start mode. Options: 'sync' (synchronized start, default),
+#   'continuous' (free-running without SYNC). Continuous mode has simpler bus
+#   overhead; sync mode provides deterministic timing. Default: sync.
 #data_ready_pin:
 #   Pin connected to the ADS122C04 DRDY line. Optional but recommended.
 

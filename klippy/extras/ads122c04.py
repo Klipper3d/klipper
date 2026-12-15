@@ -16,7 +16,7 @@ UPDATE_INTERVAL = 0.10
 # ADS122C04 command bytes
 RESET_CMD = 0x06
 START_CMD = 0x08
-START_SYNC_CMD = 0x08  # alias, same byte on ADS122C04
+START_SYNC_CMD = 0x08  # alias on ADS122C04
 POWERDOWN_CMD = 0x02
 RDATA_CMD = 0x10
 RREG_CMD_START = 0x20
@@ -84,9 +84,8 @@ class ADS122C04:
             'burnout_current_sources', default=False)
         self._use_internal_temp = config.getboolean(
             'use_internal_temp', default=False)
-        conv_mode_options = {'sync': 'sync', 'continuous': 'continuous'}
-        self._conv_mode = config.getchoice(
-            'conversion_mode', conv_mode_options, default='sync')
+        conv_options = {'sync': 'sync', 'continuous': 'continuous'}
+        self._conv_mode = config.getchoice('conversion_mode', conv_options, default='sync')
         # IDAC current
         self.idac_current_options = {'none': 0b000, '10': 0b001,
                                      '50': 0b010, '100': 0b011,
@@ -124,9 +123,10 @@ class ADS122C04:
             raise config.error(
                 "ADS122C04 config error: I2C communication and"
                 " data_ready_pin must be on the same MCU")
-        # Internal temperature sensor state (initialized; populated during operation)
+        # Internal temperature sensor state
         self._last_temp_reading = None
-        self._last_temp_poll_time = 0
+        self._last_temp_poll_tick = 0
+        self._temp_tick = 0
         # Clock tracking
         chip_smooth = self.sps * UPDATE_INTERVAL * 2
         # Measurement conversion
@@ -279,7 +279,6 @@ class ADS122C04:
             self._write_reg(reg, self.reg_values[reg])
         # Read back and verify (mask the read-only DRDY bit in register 2)
         is_fileoutput = self.mcu.is_fileoutput()
-        self._burnout_ok = True
         for reg in range(len(self.reg_values)):
             written = self.reg_values[reg]
             read_val = self._read_reg(reg)
@@ -291,95 +290,69 @@ class ADS122C04:
                     "Failed to set ADS122C04 register [0x%x] to 0x%x:"
                     " got 0x%x. This may be a connection problem"
                     " (e.g. faulty wiring)" % (reg, written, read_val))
-        # Verify burnout current source configuration was applied (BCS bit)
+        # Verify burnout current source config was successfully applied (BCS bit)
         if self._burnout_check_pending:
-            conf_readback = self._read_reg(0x01)
-            bcs_applied = bool(conf_readback & 0x02)
-            self._burnout_ok = bcs_applied
+            conf_back = self._read_reg(0x01)
+            self._burnout_ok = bool(conf_back & 0x02)
             self._burnout_check_pending = False
 
     def start_conversions(self):
         if self._conv_mode == 'continuous':
-            # Plain START — chip begins free-running without SYNC
             self._send_command(START_CMD)
         else:
             self._send_command(START_SYNC_CMD)
 
 
+    # --- Internal temperature sensor support ---
 
-    # Internal temperature sensor support
     def _get_temp_mux_value(self):
-        '''Return MUX register value for internal temperature sensor reading.'''
-        # Per TI ADS122C04 datasheet, temp sensor uses mux select bits [6:4]=0x0D
-        # This corresponds to AINP=AIN3, AINN=AIN3 (internal diode junction)
-        return 0x0D  # TEMP_SENSOR_MUX
+        '''Return MUX register value for internal temperature diode.'''
+        return 0x0D  # Per TI ADS122C04 datasheet mux config for internal temp
 
     def _read_internal_temp_sample(self):
-        '''Read one sample from the internal temperature sensor.
-        
-        Temporarily switches MUX to temp mode, waits for one DRDY cycle,
-        reads the result via RDATA, then restores original MUX config.
-        '''
-        old_mux_val = self.reg_values[0]
+        '''Read one sample from internal temp sensor via RDATA.'''
+        old_mux = self.reg_values[0]
         try:
-            # Switch to internal temp sensor (datasheet: mux bits set per TI spec)
             self._write_reg(0x00, self._get_temp_mux_value())
-            # Wait for one DRDY cycle
-            wait_period = 1.0 / max(self.sps * 4, 1)
-            mcu = self.mcu
-            clock = mcu.seconds_to_clock(wait_period)
-            # Use MCU event queue to wait without blocking Python
+            # Wait for ~1/SPS conversion cycle
             import time
-            end_time = time.monotonic() + wait_period
-            while time.monotonic() < end_time:
-                time.sleep(min(0.001, end_time - time.monotonic()))
-            # Send RDATA command and read 3-byte sample
-            cmd_buf = [RDATA_CMD]
-            resp = self.i2c.i2c_read(cmd_buf, 3)
+            wait_ms = 1.0 / max(self.sps * 4, 1)
+            deadline = time.monotonic() + min(0.5, wait_ms)
+            while time.monotonic() < deadline:
+                time.sleep(0.0001)
+            # Read RDATA - 3 bytes
+            resp = self.i2c.i2c_read([RDATA_CMD], 3)
             if not resp or 'response' not in resp or len(resp['response']) < 3:
                 return None
-            raw_bytes = resp['response'][:3]
-            sample_raw = int.from_bytes(raw_bytes, 'big')
-            # Sign-extend 24-bit
-            if sample_raw & 0x800000:
-                sample_raw -= 0x1000000
-            return sample_raw
+            raw = int.from_bytes(resp['response'][:3], 'big')
+            if raw & 0x800000:
+                raw -= 0x1000000
+            return raw
         finally:
-            # Restore original MUX config
-            self._write_reg(0x00, old_mux_val)
+            self._write_reg(0x00, old_mux)
 
     def _convert_temp_to_celsius(self, adc_code):
-        '''Convert ADC code from internal temp sensor to Celsius.'''
+        '''Convert ADC code to Celsius using TI datasheet formula.'''
         if adc_code is None:
             return None
-        # From TI ADS122C04 datasheet:
-        # T(junction) = V(JT)/Slope + Tref
-        # where V(JT) = (ADC_CODE * VREF) / (GAIN * 2^24)
-        # Slope is approximately 2.95 mV/C (typical), varies ±15% per chip
-        # Offset typically around -34.3 C
-        v_ref_mv = 2500.0 if self.vref == 'internal' else 3300.0
+        vref_mv = 2500.0 if self.vref == 'internal' else 3300.0
         gain_map = {0: 1, 1: 2, 2: 4, 3: 8, 4: 16, 5: 32, 6: 64, 7: 128}
-        gain = gain_map.get(self.gain, 128)
-        lsb_uv = v_ref_mv * 1000.0 / (gain * (1 << 24))  # microvolts per LSB
-        # Typical slope factor from TI app notes
-        slope_uv = 2950.0  # 2.95 mV/C in microvolts
-        t_jt_offset = -34.3  # Junction temperature offset per datasheet
-        temp_C = t_jt_offset + (adc_code * lsb_uv) / slope_uv
-        return round(temp_C, 2)
+        g = gain_map.get(self.gain, 128)
+        lsb_uv = vref_mv * 1000.0 / (g * (1 << 24))
+        slope = 2950.0   # 2.95 mV/C typical per TI
+        offset = -34.3    # junction offset per TI
+        return round(-34.3 + (adc_code * lsb_uv) / slope, 2)
 
     def _poll_temperature(self):
-        '''Periodically poll internal temperature sensor.'''
+        '''Non-blocking periodic temp poll (~1 per second).'''
         if not self._use_internal_temp:
-            self._last_temp_reading = None
-            self._last_temp_poll_time = 0
             return
-        
-        now = self.printer.get_reactor().monotonic()
-        interval = 1.0  # Poll every second
-        if now - self._last_temp_poll_time >= interval:
+        self._temp_tick += 1
+        ticks = int(1.0 * (self.sps / 4))
+        if self._temp_tick - self._last_temp_poll_tick >= max(ticks, 1):
             raw = self._read_internal_temp_sample()
             self._last_temp_reading = self._convert_temp_to_celsius(raw)
-            self._last_temp_poll_time = now
+            self._last_temp_poll_tick = self._temp_tick
 
 
 ADS122C04_SENSOR_TYPES = {"ads122c04": ADS122C04}
