@@ -6,6 +6,7 @@
 
 from . import hx71x
 from . import ads1220
+from . import ads122c04
 from . import cs1237
 from . import ads131m0x
 from .bulk_sensor import BatchWebhooksClient
@@ -535,6 +536,7 @@ def load_config(config):
     sensors = {}
     sensors.update(hx71x.HX71X_SENSOR_TYPES)
     sensors.update(ads1220.ADS1220_SENSOR_TYPE)
+    sensors.update(ads122c04.ADS122C04_SENSOR_TYPES)
     sensors.update(cs1237.CS1237_SENSOR_TYPE)
     sensors.update(ads131m0x.ADS131M0X_SENSOR_TYPES)
     sensor_class = config.getchoice('sensor_type', sensors)
