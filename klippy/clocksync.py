@@ -34,7 +34,10 @@ class ClockSync:
         self.serial = serial
         self.mcu_freq = serial.msgparser.get_constant_float('CLOCK_FREQ')
         # Load initial clock and frequency
-        params = serial.send_with_response('get_uptime', 'uptime')
+        while 1:
+            params = serial.send_with_response('get_uptime', 'uptime')
+            if params['#sent_time']:
+                break
         self.last_clock = (params['high'] << 32) | params['clock']
         self.clock_avg = self.last_clock
         self.time_avg = params['#sent_time']
