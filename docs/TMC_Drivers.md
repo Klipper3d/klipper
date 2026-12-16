@@ -159,8 +159,8 @@ also find more details on limitations of this setup.
 
 A few prerequisites are needed to use sensorless homing:
 
-1. A stallGuard capable TMC stepper driver (tmc2130, tmc2209, tmc2660,
-   tmc5160, or tmc5262).
+1. A stallGuard capable TMC stepper driver (tmc2130, tmc2209, tmc2262,
+   tmc2660, tmc5160, or tmc5262).
 2. SPI / UART interface of the TMC driver wired to micro-controller
    (stand-alone mode does not work).
 3. The appropriate "DIAG", "DO" or "SG_TST" pin of the TMC driver
@@ -242,7 +242,7 @@ homing_retract_dist: 0
 ...
 ```
 
-For a tmc5262, substitute the driver name for `tmc2130`
+For a tmc2262 or tmc5262, substitute the driver name for `tmc2130`
 in both places above. Use `diag0_pin` for DO0 or `diag1_pin` for DO1.
 Check the board schematic to identify the connected output and verify
 that it has an external pull-up resistor.
@@ -271,7 +271,7 @@ command to set the highest sensitivity. For tmc2209:
 ```
 SET_TMC_FIELD STEPPER=stepper_x FIELD=SGTHRS VALUE=255
 ```
-For tmc2130, tmc2660, tmc5160, and tmc5262:
+For tmc2130, tmc2262, tmc2660, tmc5160, and tmc5262:
 ```
 SET_TMC_FIELD STEPPER=stepper_x FIELD=sgt VALUE=-64
 ```
