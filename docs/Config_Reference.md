@@ -5459,6 +5459,9 @@ i2c_bus:
 #data_ready_pin:
 #   Pin connected to the ADS122C04 DRDY line. Optional but recommended.
 
+```
+
+
 
 #### ADS131M0x
 The ADS131M0x is a family of fast, 24-bit, delta-sigma ADCs. Two sensors
@@ -5467,8 +5470,7 @@ differential channels and ADS131M04 with four channels. They feature a
 programmable gain amplifier (PGA) with gains up to 128, configurable
 sampling rates up to 64000 samples per second, and require an external
 clock input (300 kHz to 8.4 MHz, 8.192 MHz nominal).
-```
-[load_cell]
+```[load_cell]
 sensor_type: ads131m02
 #   Select 'ads131m02' for the 2-channel variant or 'ads131m04' for the
 #   4-channel variant. This parameter must be provided.
