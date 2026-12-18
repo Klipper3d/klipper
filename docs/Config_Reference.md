@@ -4624,8 +4624,8 @@ Support for a display attached to the micro-controller.
 [display]
 lcd_type:
 #   The type of LCD chip in use. This may be "hd44780", "hd44780_spi",
-#   "hd44780_i2c", "aip31068_spi", "st7920", "emulated_st7920", "uc1701",
-#   "ssd1306", or "sh1106".
+#   "aip31068_spi", "st7920", "emulated_st7920", "uc1701", "ssd1306", or
+#   "sh1106".
 #   See the display sections below for information on each type and
 #   additional parameters they provide. This parameter must be
 #   provided.
@@ -4761,35 +4761,6 @@ spi_software_miso_pin:
 #   printer mainboard as the shift register does not have a MISO pin,
 #   but the software spi implementation requires this pin to be
 #   configured.
-#hd44780_protocol_init: True
-#   Perform 8-bit/4-bit protocol initialization on an hd44780 display.
-#   This is necessary on real hd44780 devices. However, one may need
-#   to disable this on some "clone" devices. The default is True.
-#line_length:
-#   Set the number of characters per line for an hd44780 type lcd.
-#   Possible values are 20 (default) and 16. The number of lines is
-#   fixed to 4.
-...
-```
-
-#### hd44780_i2c display
-
-Information on configuring an hd44780_i2c display - a 20x04 or 16x04
-display controlled via a PCF8574 I2C backpack expander.
-
-```
-[display]
-lcd_type: hd44780_i2c
-#   Set to "hd44780_i2c" for hd44780_i2c displays.
-#i2c_address:
-#i2c_mcu:
-#i2c_bus:
-#i2c_software_scl_pin:
-#i2c_software_sda_pin:
-#i2c_speed:
-#   Optional parameters available for displays connected via an i2c
-#   bus. See the "common I2C settings" section for a description of
-#   the above parameters. The default i2c_address is 39 (0x27).
 #hd44780_protocol_init: True
 #   Perform 8-bit/4-bit protocol initialization on an hd44780 display.
 #   This is necessary on real hd44780 devices. However, one may need
@@ -5412,56 +5383,84 @@ data_ready_pin:
 ```
 
 #### ADS122C04
-The ADS122C04 is a 24-bit low-power delta-sigma ADC with an integrated
-Programmable Gain Amplifier and I2C interface, designed for weight scale and
-strain-gauge applications.
+The ADS122C04 is a 24 bit ADC with an I2C interface, a programmable gain
+amplifier (PGA), two programmable current sources (IDACs) and a selectable
+voltage reference. It supports sample rates from 20Hz to 2KHz.
 ```
 [load_cell]
 sensor_type: ads122c04
-i2c_bus:
-#   The I2C bus identifier. Required.
+data_ready_pin:
+#   Pin connected to the ADS122C04 data ready (DRDY) line. This parameter must
+#   be provided.
+#i2c_address: 0x40
+#   The I2C address of the ADS122C04. Valid addresses are 0x40 to 0x4F.
+#   The default is 0x40.
+#i2c_mcu:
+#   The MCU that the ADS122C04 is connected to. The default is the main MCU.
+#i2c_bus:
 #i2c_software_scl_pin:
 #i2c_software_sda_pin:
-#   Software I2C pins if not using hardware I2C (see common I2C settings).
+#   See the "common I2C settings" section for a description of the
+#   above parameters.
 #i2c_speed: 100000
-#   The I2C communication speed in Hz. Default is 100000.
-#i2c_address: 0x40
-#   The I2C address of the ADS122C04 device. Must be within 0x40..0x4F range.
-#   Default is 0x40.
+#   The I2C bus speed. The default is 100000.
 #gain: 128
-#   The PGA gain setting. Valid values are 1, 2, 4, 8, 16, 32, 64, 128.
-#   Default is 128.
-#sample_rate: 660
-#   Sample rate in samples per second. Normal mode: 40, 90, 180, 350, 660,
-#   1200, 2000, 4000. Turbo mode: 80, 180, 360, 700, 1320, 2400.
-#   Default is 660 (normal mode).
+#   Valid gain values are 128, 64, 32, 16, 8, 4, 2, 1
+#   The default is 128
 #pga_bypass: False
-#   Disable the internal Programmable Gain Amplifier. Set True for gains that
-#   do not use the PGA. Default is False.
-#input_mux: AIN0_AIN1
-#   Input multiplexer. Differential: AIN0_AIN1, AIN0_AIN2, AIN0_AIN3,
-#   AIN1_AIN2, AIN1_AIN3, AIN2_AIN3. Single-ended: AIN0_AVSS, AIN1_AVSS,
-#   AIN2_AVSS, AIN3_AVSS. Default: AIN0_AIN1.
-#vref: internal
-#   Voltage reference source. Valid values: internal, external, avdd,
-#   external_0. Default: internal.
+#   Disable the internal Programmable Gain Amplifier. If
+#   True the PGA will be disabled for gains 1, 2, and 4. The PGA is always
+#   enabled for gain settings 8 to 128, regardless of the pga_bypass setting.
+#   The default is False.
+#sample_rate: 660
+#   This chip supports two ranges of sample rates, Normal and Turbo. In turbo
+#   mode the chip's internal clock runs twice as fast.
+#   Normal sample rates: 20, 45, 90, 175, 330, 600, 1000
+#   Turbo sample rates: 40, 90, 180, 350, 660, 1200, 2000
+#   The default is 660
+#input_mux:
+#   Input multiplexer configuration, select a pair of pins to use. The first
+#   pin is the positive input, AINP, and the second pin is the negative input,
+#   AINN. Valid values are: 'AIN0_AIN1', 'AIN0_AIN2', 'AIN0_AIN3', 'AIN1_AIN2',
+#   'AIN1_AIN3', 'AIN2_AIN3', 'AIN1_AIN0', 'AIN3_AIN2', 'AIN0_AVSS',
+#   'AIN1_AVSS', 'AIN2_AVSS', 'AIN3_AVSS', 'AVDD_AVSS_4', 'AVDD_AVSS_2' and
+#   'AVDD_AVSS'. The default is AIN0_AIN1.
+#vref:
+#   The selected voltage reference. Valid values are: 'internal', 'external'
+#   (the external reference between REFP and REFN; 'external_0' is accepted as
+#   an alias) and 'avdd' (the analog supply between AVDD and AVSS). The
+#   default is 'internal'.
 #burnout_current_sources: False
-#   Enable burnout current sources on inputs. This allows checking for
-#   disconnected sense wires via burnout_check field in get_status().
-#   Default is False.
-#idac_current: none
-#   Current source magnitude for IDAC outputs. Valid: none, 5, 10, 20,
-#   50, 100, 200, 500, 1000, 1500 uA.
-#idac_1_pin: none
-#idac_2_pin: none
-#   Assign first and second current DACs to pins. Valid: none, AIN0, AIN1,
-#   AIN2, AIN3, REFP, REFN, REFP0, REFN0.
-#data_ready_pin:
-#   Pin connected to the ADS122C04 DRDY line. Optional but recommended.
-
+#   Enable the internal burnout current sources. The default is False.
+#conversion_mode: continuous
+#   Conversion mode: 'continuous' (CM[3]=1, conversions run continuously) or
+#   'single_shot' (CM[3]=0, one conversion per START/SYNC command; the MCU
+#   restarts a conversion after each sample). The default is 'continuous'.
+#temperature_sensor: False
+#   Enable periodic snapshots of the ADS122C04 internal temperature sensor.
+#   When enabled, the driver briefly pauses load cell bulk readings, switches
+#   the ADC to temperature sensor mode (TS bit in configuration register 1),
+#   averages a few conversions, restores the configured registers and
+#   resumes load cell readings. The latest reading in degrees Celsius is
+#   reported as "temperature" in the sensor status (and read failure counter
+#   as "temperature_errors"). This feature is opt-in; the default is False.
+#temperature_sample_rate: 1.0
+#   How often (in Hz) an internal temperature snapshot is taken when
+#   temperature_sensor is enabled. Must be greater than zero. The default
+#   is 1.0 (one snapshot per second).
+#temperature_conversions: 5
+#   Number of consecutive internal temperature conversions averaged for each
+#   snapshot. Must be at least 1. The default is 5.
+#idac_current:
+#   The excitation current source setting. Valid values are: 'none', '10',
+#   '50', '100', '250', '500', '1000' and '1500' (microamps). The default is
+#   'none'.
+#idac_1_pin:
+#idac_2_pin:
+#   The pin each IDAC is routed to. Valid values are: 'none', 'AIN0', 'AIN1',
+#   'AIN2', 'AIN3', 'REFP' and 'REFN'. 'REFP0' and 'REFN0' are accepted as
+#   aliases for 'REFP' and 'REFN'. The default is 'none'.
 ```
-
-
 
 #### ADS131M0x
 The ADS131M0x is a family of fast, 24-bit, delta-sigma ADCs. Two sensors
@@ -5470,7 +5469,8 @@ differential channels and ADS131M04 with four channels. They feature a
 programmable gain amplifier (PGA) with gains up to 128, configurable
 sampling rates up to 64000 samples per second, and require an external
 clock input (300 kHz to 8.4 MHz, 8.192 MHz nominal).
-```[load_cell]
+```
+[load_cell]
 sensor_type: ads131m02
 #   Select 'ads131m02' for the 2-channel variant or 'ads131m04' for the
 #   4-channel variant. This parameter must be provided.

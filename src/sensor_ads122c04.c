@@ -21,6 +21,7 @@ struct ads122c04_adc {
     struct gpio_in data_ready;
     struct i2cdev_s *i2c;
     uint8_t flags;
+    uint8_t single_shot;
     struct sensor_bulk sb;
     struct trigger_analog *ta;
 };
@@ -32,11 +33,13 @@ enum {
 
 // Internal errors transmitted in sample reports
 enum {
-    SE_READ_TOO_LONG = 1
+    SE_READ_TOO_LONG = 1,
+    SE_READ_FAILED = 2
 };
 
 DECL_ENUMERATION("ads122c04_error:", "READ_TOOK_TOO_LONG",
                  SE_READ_TOO_LONG);
+DECL_ENUMERATION("ads122c04_error:", "READ_FAILED", SE_READ_FAILED);
 
 #define BYTES_PER_SAMPLE 4
 
@@ -96,14 +99,19 @@ ads122c04_read_adc(struct ads122c04_adc *ads122c04, uint8_t oid)
     // RDATA command: read 24 bit conversion result (MSB first)
     static const uint8_t RDATA_CMD = 0x10;
     uint8_t msg[3] = {0, 0, 0};
-    i2c_dev_read(ads122c04->i2c, sizeof(RDATA_CMD),
-                 (uint8_t *)&RDATA_CMD, sizeof(msg), msg);
+    int ret = i2c_dev_read(ads122c04->i2c, sizeof(RDATA_CMD),
+                           (uint8_t *)&RDATA_CMD, sizeof(msg), msg);
     uint8_t flags = ads122c04->flags;
     ads122c04->flags &= ~(ADS_PENDING | ADS_OVERFLOW);
     barrier();
 
     uint32_t counts;
-    if (flags & ADS_OVERFLOW) {
+    if (ret != I2C_BUS_SUCCESS) {
+        // I2C transfer failed; report an error status instead of using
+        // possibly-invalid sample data
+        trigger_analog_note_error(ads122c04->ta, SE_READ_FAILED);
+        counts = (uint32_t)SE_READ_FAILED << 24;
+    } else if (flags & ADS_OVERFLOW) {
         // Previous sample took too long to read
         trigger_analog_note_error(ads122c04->ta, SE_READ_TOO_LONG);
         counts = (uint32_t)SE_READ_TOO_LONG << 24;
@@ -121,6 +129,16 @@ ads122c04_read_adc(struct ads122c04_adc *ads122c04, uint8_t oid)
         trigger_analog_update(ads122c04->ta, counts);
     }
 
+    // In single-shot mode the ADC returns to standby after each conversion;
+    // issue START/SYNC so the next DRDY edge produces the next conversion.
+    if (ads122c04->single_shot) {
+        static const uint8_t START_SYNC_CMD = 0x08;
+        int wret = i2c_dev_write(ads122c04->i2c, sizeof(START_SYNC_CMD),
+                                 (uint8_t *)&START_SYNC_CMD);
+        if (wret != I2C_BUS_SUCCESS)
+            trigger_analog_note_error(ads122c04->ta, SE_READ_FAILED);
+    }
+
     add_sample(ads122c04, oid, counts);
 }
 
@@ -132,11 +150,12 @@ command_config_ads122c04(uint32_t *args)
                 , command_config_ads122c04, sizeof(*ads122c04));
     ads122c04->timer.func = ads122c04_event;
     ads122c04->flags = 0;
+    ads122c04->single_shot = args[3];
     ads122c04->i2c = i2cdev_oid_lookup(args[1]);
     ads122c04->data_ready = gpio_in_setup(args[2], 0);
 }
 DECL_COMMAND(command_config_ads122c04, "config_ads122c04 oid=%c"
-    " i2c_oid=%c data_ready_pin=%u");
+    " i2c_oid=%c data_ready_pin=%u single_shot=%c");
 
 void
 ads122c04_attach_trigger_analog(uint32_t *args)

@@ -192,7 +192,8 @@ config NEED_SENSOR_BULK
     default y
 config WANT_TRIGGER_ANALOG
     bool
-    depends on WANT_ADC || WANT_HX71X || WANT_CS1237 || WANT_ADS1220 || WANT_ADS122C04 \\
+    depends on WANT_ADC || WANT_HX71X || WANT_CS1237 || WANT_ADS1220 || WANT_ADS122C04 \
+\
         || WANT_ADS131M0X || WANT_LDC1612
     default y
 config NEED_SOS_FILTER
@@ -286,11 +287,13 @@ config WANT_ADS122C04
     select WANT_TRIGGER_ANALOG if WANT_SOS_FILTER
     default n
 comment "Other features"
-    depends on WANT_ADC || WANT_HX71X || WANT_CS1237 || WANT_ADS1220 || WANT_ADS122C04 \\
+    depends on WANT_ADC || WANT_HX71X || WANT_CS1237 || WANT_ADS1220 || WANT_ADS122C04 \
+\
         || WANT_ADS131M0X || WANT_LDC1612
 config WANT_TRIGGER_ANALOG
     bool "Support for homing/probing events using analog sensors"
-    depends on WANT_ADC || WANT_HX71X || WANT_CS1237 || WANT_ADS1220 || WANT_ADS122C04 \\
+    depends on WANT_ADC || WANT_HX71X || WANT_CS1237 || WANT_ADS1220 || WANT_ADS122C04 \
+\
         || WANT_ADS131M0X || WANT_LDC1612
 endmenu
 
