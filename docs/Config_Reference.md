@@ -5411,10 +5411,13 @@ data_ready_pin:
 #   and 'analog_supply'. Default is 'internal'.
 ```
 
-# sensor_type: ads122c04
-#   ADS122C04 24-bit ADC with I2C interface.
+#### ADS122C04
+The ADS122C04 is a 24-bit low-power delta-sigma ADC with an integrated
+Programmable Gain Amplifier and I2C interface, designed for weight scale and
+strain-gauge applications.
 ```
-[ads122c04]
+[load_cell]
+sensor_type: ads122c04
 i2c_bus:
 #   The I2C bus identifier. Required.
 #i2c_software_scl_pin:
@@ -5423,34 +5426,36 @@ i2c_bus:
 #i2c_speed: 100000
 #   The I2C communication speed in Hz. Default is 100000.
 #i2c_address: 0x40
-#   The I2C address of the ADS122C04 device. Must be within 0x40..0x4F range. Default is 0x40.
-gain: 128
-#   The PGA gain setting. Valid values are 1, 2, 4, 8, 16, 32, 64, 128. Default is 128.
-sample_rate: 660
-#   Sample rate in samples per second. Normal mode: 40,90,180,350,660,1200,2000,4000.
-#   Turbo mode: 80,180,360,700,1320,2400. Default is 660 (normal mode).
+#   The I2C address of the ADS122C04 device. Must be within 0x40..0x4F range.
+#   Default is 0x40.
+#gain: 128
+#   The PGA gain setting. Valid values are 1, 2, 4, 8, 16, 32, 64, 128.
+#   Default is 128.
+#sample_rate: 660
+#   Sample rate in samples per second. Normal mode: 40, 90, 180, 350, 660,
+#   1200, 2000, 4000. Turbo mode: 80, 180, 360, 700, 1320, 2400.
+#   Default is 660 (normal mode).
 #pga_bypass: False
-#   Disable the internal Programmable Gain Amplifier. Set True for gains that do not use the PGA.
+#   Disable the internal Programmable Gain Amplifier. Set True for gains that
+#   do not use the PGA. Default is False.
 #input_mux: AIN0_AIN1
-#   Input multiplexer. Differential: AIN0_AIN1,AIn0_AIn2,Ain0_AIn3,AIn1_AIn2,AIn1_AIn3,AIn2_AIn3.
-#   Single-ended: AIn0_AVSS,AIn1_AVSS,AIn2_AVSS,AIn3_AVSS. Default: AIn0_AIn1.
+#   Input multiplexer. Differential: AIN0_AIN1, AIN0_AIN2, AIN0_AIN3,
+#   AIN1_AIN2, AIN1_AIN3, AIN2_AIN3. Single-ended: AIN0_AVSS, AIN1_AVSS,
+#   AIN2_AVSS, AIN3_AVSS. Default: AIN0_AIN1.
 #vref: internal
-#   Voltage reference source. Valid values: internal, external, avdd, external_0. Default: internal.
-#burnout_current_sources: True
-#   Enable burnout current sources on inputs. Default: True.
+#   Voltage reference source. Valid values: internal, external, avdd,
+#   external_0. Default: internal.
+#burnout_current_sources: False
+#   Enable burnout current sources on inputs. This allows checking for
+#   disconnected sense wires via burnout_check field in get_status().
+#   Default is False.
 #idac_current: none
-#   Current source magnitude for IDAC outputs. Valid: none,5,10,20,50,100,200,500,1000,1500 uA.
+#   Current source magnitude for IDAC outputs. Valid: none, 5, 10, 20,
+#   50, 100, 200, 500, 1000, 1500 uA.
 #idac_1_pin: none
 #idac_2_pin: none
-#   Assign first and second current DACs to pins. Valid: none,AIn0,AIn1,AIn2,AIn3,REFP,REFN,REFP0,REFN0.
-#use_internal_temp: False
-#   Enable the chip's internal temperature sensor. When True, periodically
-#   samples the integrated diode via MUX switching. Returns temperature in C
-#   via get_status(). Polling interval ~1 Hz. Default: False.
-#conversion_mode: sync
-#   Conversion start mode. Options: 'sync' (synchronized start, default),
-#   'continuous' (free-running without SYNC). Continuous mode has simpler bus
-#   overhead; sync mode provides deterministic timing. Default: sync.
+#   Assign first and second current DACs to pins. Valid: none, AIN0, AIN1,
+#   AIN2, AIN3, REFP, REFN, REFP0, REFN0.
 #data_ready_pin:
 #   Pin connected to the ADS122C04 DRDY line. Optional but recommended.
 
