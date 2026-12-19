@@ -4,3 +4,42 @@ out
 .config
 .config.old
 klippy/.version
+
+# --- Local-only work artifacts (do not push) ---
+.ai/
+build/
+*.bin
+*.elf
+*.map
+*.ld
+.tmp*
+make*/
+mk/
+tools/
+scripts/*.sh
+
+# --- Local-only work artifacts (do not push) ---
+.ai/
+build/
+*.bin
+*.elf
+*.map
+*.ld
+.tmp*
+make*/
+mk/
+tools/
+scripts/*.sh
+
+# --- Local-only work artifacts (do not push) ---
+.ai/
+build/
+*.bin
+*.elf
+*.map
+*.ld
+.tmp*
+make*/
+mk/
+tools/
+scripts/*.sh

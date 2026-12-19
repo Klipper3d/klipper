@@ -141,15 +141,27 @@ class ADS122C04:
         self.mcu = mcu = self.i2c.get_mcu()
         self.oid = mcu.create_oid()
         # Data Ready (DRDY) Pin
-        drdy_pin = config.get('data_ready_pin')
-        ppins = printer.lookup_object('pins')
-        drdy_ppin = ppins.lookup_pin(drdy_pin)
-        self.data_ready_pin = drdy_ppin['pin']
-        drdy_pin_mcu = drdy_ppin['chip']
-        if drdy_pin_mcu != self.mcu:
-            raise config.error(
-                "ADS122C04 config error: I2C communication and"
-                " data_ready_pin must be on the same MCU")
+        self.drdy_sync_mode = config.getchoice('drdy_sync', {
+            'gpio': 0, 'register': 1}, default='gpio')
+        if self.drdy_sync_mode == 0:
+            # GPIO mode — require a physical data_ready_pin
+            drdy_pin = config.get('data_ready_pin')
+            ppins = printer.lookup_object('pins')
+            drdy_ppin = ppins.lookup_pin(drdy_pin)
+            self.data_ready_pin = drdy_ppin['pin']
+            drdy_pin_mcu = drdy_ppin['chip']
+            if drdy_pin_mcu != self.mcu:
+                raise config.error(
+                    "ADS122C04 config error: I2C communication and"
+                    " data_ready_pin must be on the same MCU")
+        else:
+            # Register-poll mode — data_ready_pin is optional (ignored)
+            drdy_pin = config.get('data_ready_pin', default=None)
+            self.data_ready_pin = None
+            if drdy_pin is not None:
+                logging.info(
+                    "ADS122C04 '%s' data_ready_pin specified in register-mode:"
+                    " pin will be ignored", self.name)
         # Clock tracking
         chip_smooth = self.sps * UPDATE_INTERVAL * 2
         # Measurement conversion
@@ -161,9 +173,11 @@ class ADS122C04:
         # Command Configuration
         mcu.add_config_cmd(
             "config_ads122c04 oid=%d i2c_oid=%d data_ready_pin=%s"
-            " single_shot=%d"
-            % (self.oid, self.i2c.get_oid(), self.data_ready_pin,
-               int(not self.conversion_mode)))
+            " single_shot=%d drdy_mode=%d"
+            % (self.oid, self.i2c.get_oid(),
+               str(self.data_ready_pin) if self.data_ready_pin is not None else "none",
+               int(not self.conversion_mode),
+               self.drdy_sync_mode))
         mcu.add_config_cmd("query_ads122c04 oid=%d rest_ticks=0"
                            % (self.oid,), on_restart=True)
         mcu.register_config_callback(self._build_config)
@@ -181,7 +195,10 @@ class ADS122C04:
                 | (self.conversion_mode << 3)
                 | (int(self.burnout_current_sources) << 1))
         # Register 2: VREF[7:6] | DRDY[5] | DCNT[4] | CRC[3] | IDAC[2:0]
-        reg2 = (self.vref << 6) | self.idac_current
+        #   DRDY bit = 1 enables nDRDY pin output (gpio mode),
+        #             = 0 leaves pin tri-stated (register-poll mode)
+        drdy_bit = (1 << 5) if self.drdy_sync_mode == 0 else 0
+        reg2 = (self.vref << 6) | drdy_bit | self.idac_current
         # Register 3: I1MUX[7:5] | I2MUX[4:2] | reserved[1:0]
         reg3 = (self.idac_1_pin << 5) | (self.idac_2_pin << 2)
         self.reg_values = [reg0, reg1, reg2, reg3]

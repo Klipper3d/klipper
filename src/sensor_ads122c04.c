@@ -15,10 +15,20 @@
 #include "sensor_bulk.h" // sensor_bulk_report
 #include "trigger_analog.h" // trigger_analog_update
 
+// ADS122C04 registers used in internal operations
+#define ADS_REG_STATUS    0x03        // Status register (reg#3, index within RREG/WREG)
+
+// DRDY synchronization modes
+enum {
+    ADS_DRDY_GPIO = 0,      // External nDRDY pin — hardware gate
+    ADS_DRDY_REGISTER       // Poll STATUS_REG[7] over I2C
+};
+
 struct ads122c04_adc {
     struct timer timer;
     uint32_t rest_ticks;
     struct gpio_in data_ready;
+    uint8_t drdy_mode;
     struct i2cdev_s *i2c;
     uint8_t flags;
     uint8_t single_shot;
@@ -49,10 +59,25 @@ static struct task_wake wake_ads122c04;
  * ADS122C04 Sensor Support
  ****************************************************************/
 
+// Read STATUS_REG[7] via RREG command — returns 1 if data ready
+static int
+ads122c04_poll_status_reg(struct ads122c04_adc *adc)
+{
+    // RREG status: register index is 3 (STATUS_REG), so RREG cmd = 0x0 | ((reg&0x0f)<<4)
+    static uint8_t rreg_status_cmd = 0x03;  // RREG for reg#3
+    uint8_t status_byte = 0;
+    int ret = i2c_dev_read(adc->i2c, sizeof(rreg_status_cmd),
+                           &rreg_status_cmd, sizeof(status_byte), &status_byte);
+    return (ret == I2C_BUS_SUCCESS && (status_byte & 0x80)) ? 1 : 0;
+}
+
 static int
 ads122c04_is_data_ready(struct ads122c04_adc *ads122c04)
 {
-    return gpio_in_read(ads122c04->data_ready) == 0;
+    if (ads122c04->drdy_mode == ADS_DRDY_GPIO)
+        return gpio_in_read(ads122c04->data_ready) == 0;
+    // Register-poll mode
+    return ads122c04_poll_status_reg(ads122c04);
 }
 
 // Event handler that wakes wake_ads122c04() periodically
@@ -69,7 +94,13 @@ ads122c04_event(struct timer *timer)
     } else if (ads122c04_is_data_ready(ads122c04)) {
         ads122c04->flags |= ADS_PENDING;
         sched_wake_task(&wake_ads122c04);
-        rest_ticks *= 8;
+        /* In GPIO mode multiply by 8 to avoid hammering I2C;
+         * register-poll does its own I2C access so a smaller
+         * multiplier keeps latency tighter at the cost of bus load. */
+        if (ads122c04->drdy_mode == ADS_DRDY_GPIO)
+            rest_ticks *= 8;
+        else
+            rest_ticks *= 2;
     }
     ads122c04->timer.waketime += rest_ticks;
     return SF_RESCHEDULE;
@@ -150,12 +181,13 @@ command_config_ads122c04(uint32_t *args)
                 , command_config_ads122c04, sizeof(*ads122c04));
     ads122c04->timer.func = ads122c04_event;
     ads122c04->flags = 0;
-    ads122c04->single_shot = args[3];
     ads122c04->i2c = i2cdev_oid_lookup(args[1]);
     ads122c04->data_ready = gpio_in_setup(args[2], 0);
+    ads122c04->drdy_mode = (uint8_t)(args[4] != 0);
+    ads122c04->single_shot = args[3];
 }
 DECL_COMMAND(command_config_ads122c04, "config_ads122c04 oid=%c"
-    " i2c_oid=%c data_ready_pin=%u single_shot=%c");
+    " i2c_oid=%c data_ready_pin=%u single_shot=%c drdy_mode=%c");
 
 void
 ads122c04_attach_trigger_analog(uint32_t *args)

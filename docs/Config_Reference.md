@@ -5389,9 +5389,6 @@ voltage reference. It supports sample rates from 20Hz to 2KHz.
 ```
 [load_cell]
 sensor_type: ads122c04
-data_ready_pin:
-#   Pin connected to the ADS122C04 data ready (DRDY) line. This parameter must
-#   be provided.
 #i2c_address: 0x40
 #   The I2C address of the ADS122C04. Valid addresses are 0x40 to 0x4F.
 #   The default is 0x40.
@@ -5404,6 +5401,19 @@ data_ready_pin:
 #   above parameters.
 #i2c_speed: 100000
 #   The I2C bus speed. The default is 100000.
+#drdy_sync: register
+#   Selects how the driver waits for a new conversion result.
+#     gpio     - Wait on the external nDRDY GPIO pin. Lowest latency;
+#                requires wiring DRDY pin from breakout board to MCU GPIO.
+#     register - Poll the STATUS_REG[7] bit over I2C. No wire needed but adds
+#                I2C latency per sample. Sufficient for z-offset probing;
+#                recommend gpio mode for continuous sampling like auto-PA.
+#   The default is 'register'.
+data_ready_pin:
+#   Pin connected to the ADS122C04 data ready (DRDY) line. Required only when
+#   drdy_sync is set to 'gpio' (see above). When drdy_sync is 'register', the
+#   driver polls the STATUS_REG[7] bit over I2C instead and this parameter is
+#   ignored.
 #gain: 128
 #   Valid gain values are 128, 64, 32, 16, 8, 4, 2, 1
 #   The default is 128
@@ -5429,7 +5439,8 @@ data_ready_pin:
 #   The selected voltage reference. Valid values are: 'internal', 'external'
 #   (the external reference between REFP and REFN; 'external_0' is accepted as
 #   an alias) and 'avdd' (the analog supply between AVDD and AVSS). The
-#   default is 'internal'.
+#   maximum supported reference voltage is VDD minus 0.3 V (absolute max 5.5 V).
+#   Internal bandgap nominal: ~2.048 V. The default is 'internal'.
 #burnout_current_sources: False
 #   Enable the internal burnout current sources. The default is False.
 #conversion_mode: continuous
@@ -5916,3 +5927,6 @@ All other Klipper micro-controllers use a
 #   to 100000 and changing this value has no effect. The default is
 #   100000. Linux, RP2040 and ATmega support 400000.
 ```
+
+The ADS122C04 is a 24-bit low-noise delta-sigma ADC with integrated programmable gain amplifier (PGA), internal reference, and temperature sensor. It communicates via I2C. Klipper uses it for load cell measurement in 3D printer bed-leveling and automatic pressure advance.
+
