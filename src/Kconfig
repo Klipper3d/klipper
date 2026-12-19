@@ -184,6 +184,10 @@ config WANT_SENSOR_ANGLE
     bool
     depends on WANT_SPI
     default y
+config WANT_ADS122C04
+    bool
+    depends on WANT_I2C
+    default y
 config NEED_SENSOR_BULK
     bool
     depends on WANT_ADXL345 || WANT_LIS2DW || WANT_BMI160 || WANT_MPU9250 || WANT_ICM20948 \
@@ -283,9 +287,7 @@ config WANT_SENSOR_ANGLE
 
 config WANT_ADS122C04
     bool "ADS122C04 24-bit ADC load cell support"
-    depends on HAVE_GPIO_I2C
-    select WANT_TRIGGER_ANALOG if WANT_SOS_FILTER
-    default n
+    depends on WANT_I2C
 comment "Other features"
     depends on WANT_ADC || WANT_HX71X || WANT_CS1237 || WANT_ADS1220 || WANT_ADS122C04 \
 \
