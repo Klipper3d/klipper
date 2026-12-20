@@ -16,12 +16,15 @@
 #include "trigger_analog.h" // trigger_analog_update
 
 // ADS122C04 registers used in internal operations
-#define ADS_REG_STATUS    0x03        // Status register (reg#3, index within RREG/WREG)
+// CONFIG2 (0x02) register index within RREG/WREG. The ADS122C04 has no
+// status register; the read-only DRDY conversion-ready flag is CONFIG2
+// bit [7] (TI SBAS751B section 8.6.2.3, Table 22, p.44).
+#define ADS_REG_CONFIG2_IDX    2     // CONFIG2 register index (RREG/WREG)
 
 // DRDY synchronization modes
 enum {
     ADS_DRDY_GPIO = 0,      // External nDRDY pin — hardware gate
-    ADS_DRDY_REGISTER       // Poll STATUS_REG[7] over I2C
+    ADS_DRDY_REGISTER       // Poll DRDY flag (CONFIG2 bit [7]) over I2C
 };
 
 struct ads122c04_adc {
@@ -59,16 +62,19 @@ static struct task_wake wake_ads122c04;
  * ADS122C04 Sensor Support
  ****************************************************************/
 
-// Read STATUS_REG[7] via RREG command — returns 1 if data ready
+// Read the DRDY flag (CONFIG2 bit [7], TI SBAS751B Table 22 p.44) via RREG —
+// returns 1 if a new conversion result is ready.
 static int
 ads122c04_poll_status_reg(struct ads122c04_adc *adc)
 {
-    // RREG status: register index is 3 (STATUS_REG), so RREG cmd = 0x0 | ((reg&0x0f)<<4)
-    static uint8_t rreg_status_cmd = 0x03;  // RREG for reg#3
-    uint8_t status_byte = 0;
+    // RREG command byte: 0010 rr00 (0x20 | (register_index << 2)).
+    // CONFIG2 index is 2, so the RREG command is 0x20 | (2 << 2) = 0x28.
+    static uint8_t rreg_status_cmd = 0x20 | (ADS_REG_CONFIG2_IDX << 2);  // 0x28
+    uint8_t config2_byte = 0;
     int ret = i2c_dev_read(adc->i2c, sizeof(rreg_status_cmd),
-                           &rreg_status_cmd, sizeof(status_byte), &status_byte);
-    return (ret == I2C_BUS_SUCCESS && (status_byte & 0x80)) ? 1 : 0;
+                           &rreg_status_cmd, sizeof(config2_byte),
+                           &config2_byte);
+    return (ret == I2C_BUS_SUCCESS && (config2_byte & 0x80)) ? 1 : 0;
 }
 
 static int
