@@ -37,16 +37,20 @@ SE_READ_TOO_LONG_ERROR = SE_READ_TOO_LONG << 24
 SE_READ_FAILED = 2
 SE_READ_FAILED_ERROR = SE_READ_FAILED << 24
 
-# Register 2 bit 5 is the read-only DRDY status flag; mask on readback
-DRDY_MASK = 0x20
+# Register 2 bit 7 is the read-only DRDY conversion-ready flag (TI SBAS751B
+# Table 22, p.44). It cannot be written and changes with conversion state,
+# so mask it out (0x7F) when verifying a CONFIG2 writeback read.
+DRDY_BIT = 1 << 7
+REG2_DRDY_MASK = 0x7F
 
 # Internal temperature sensor (datasheet section 8.3.10 "Temperature Sensor")
-#   - TS (configuration register 1, bit 2) enables temperature sensor mode.
-#     While TS=1 the settings of configuration register 0 have no effect and
-#     the device uses the internal reference.
+#   - TS (configuration register 1, bit 0; TI SBAS751B Table 20, p.43)
+#     enables temperature sensor mode. While TS=1 the settings of
+#     configuration register 0 have no effect and the device uses the
+#     internal reference.
 #   - Temperature data are a 14-bit two's complement result left-justified
 #     in the 24-bit conversion word (bits [23:10]); 1 LSB = 0.03125 C.
-TS_MASK = 1 << 2
+TS_MASK = 1 << 0
 TEMP_MUX = 0b1100  # MUX[3:0] value requested for the temperature channel
 TEMP_DATA_SHIFT = 10
 TEMP_CODE_MASK = 0x3FFF
@@ -95,23 +99,23 @@ class ADS122C04:
         if self.gain >= 0b011:
             pga_bypass = False
         self.pga_bypass = pga_bypass
-        # Voltage Reference
+        # Voltage Reference (CONFIG1 bits [2:1], TI SBAS751B Table 20 p.43)
         self.vref_options = {'internal': 0b00, 'external': 0b01,
                              'external_0': 0b01, 'avdd': 0b10}
         self.vref = config.getchoice('vref', self.vref_options,
                                      default='internal')
-        # Burnout current sources
+        # Burnout current sources (CONFIG2 bit 3, TI SBAS751B Table 22 p.44)
         self.burnout_current_sources = config.getboolean(
             'burnout_current_sources', default=False)
         # Conversion mode: continuous (CM[3]=1) or single-shot (CM[3]=0)
         self.conversion_mode = config.getchoice(
             'conversion_mode', {'continuous': 1, 'single_shot': 0},
             default='continuous')
-        # Settle delay after the RESET command (t_RESET). The ADS122C04
-        # ignores register writes while its internal reset completes, even
-        # though the I2C interface still ACKs them, so the first WREG must
-        # not be sent until the device has settled. Default 1 ms matches the
-        # Adafruit reference driver.
+        # Conservative settle delay after the RESET command. The datasheet
+        # (TI SBAS751B section 8.4.1.3, p.33) states that no delay is required
+        # after the RESET command once the I2C START/STOP timing is met, but
+        # bench testing (task 01a2922d) lost CONFIG1 writes without a wait.
+        # Default 1 ms matches the Adafruit reference driver.
         self.reset_settle_us = config.getfloat(
             'reset_settle_us', 1000., minval=100., maxval=10000.) * 1e-6
         # Internal temperature sensor snapshots (opt-in)
@@ -191,22 +195,24 @@ class ADS122C04:
         mcu.register_config_callback(self._build_config)
         self.query_ads122c04_cmd = None
         # Register values for the ADS122C04 configuration registers
+        # (TI datasheet SBAS751B: Table 19 p.42, Table 20 p.43,
+        #  Table 22 p.44, Table 23 p.45)
         # Register 0: MUX[7:4] | GAIN[3:1] | PGA_BYPASS[0]
         reg0 = ((self.mux << 4) | (self.gain << 1)
                 | int(self.pga_bypass))
-        # Register 1: DR[7:5] | MODE[4] | CM[3] | TS[2] | BCS[1] | 0
+        # Register 1: DR[7:5] | MODE[4] | CM[3] | VREF[2:1] | TS[0]
         sps_list = self.sps_normal
         if self.is_turbo:
             sps_list = self.sps_turbo
         data_rate = list(sps_list.keys()).index(str(self.sps))
         reg1 = ((data_rate << 5) | (int(self.is_turbo) << 4)
                 | (self.conversion_mode << 3)
-                | (int(self.burnout_current_sources) << 1))
-        # Register 2: VREF[7:6] | DRDY[5] | DCNT[4] | CRC[3] | IDAC[2:0]
-        #   DRDY bit = 1 enables nDRDY pin output (gpio mode),
-        #             = 0 leaves pin tri-stated (register-poll mode)
-        drdy_bit = (1 << 5) if self.drdy_sync_mode == 0 else 0
-        reg2 = (self.vref << 6) | drdy_bit | self.idac_current
+                | (self.vref << 1))
+        # Register 2: DRDY[7] | DCNT[6] | CRC[5:4] | BCS[3] | IDAC[2:0]
+        #   DRDY bit 7 is a read-only conversion-ready flag; writes keep it
+        #   at 0 (the nDRDY pin is always driven by the chip). DCNT and CRC
+        #   default to 0 (disabled). BCS moved here from CONFIG1 bit 1.
+        reg2 = (int(self.burnout_current_sources) << 3) | self.idac_current
         # Register 3: I1MUX[7:5] | I2MUX[4:2] | reserved[1:0]
         reg3 = (self.idac_1_pin << 5) | (self.idac_2_pin << 2)
         self.reg_values = [reg0, reg1, reg2, reg3]
@@ -373,7 +379,7 @@ class ADS122C04:
             # Read back the current register values
             regs = [self._read_reg(reg)
                     for reg in range(len(self.reg_values))]
-            # Select temperature sensor mode: TS (bit 2) in register 1.
+            # Select temperature sensor mode: TS (bit 0) in register 1.
             # The datasheet states that with TS=1 the settings of register 0
             # have no effect and the internal reference is used; the MUX
             # change in register 0 is kept as requested.
@@ -432,9 +438,9 @@ class ADS122C04:
 
     def reset(self):
         self._send_command(RESET_CMD)
-        # t_RESET: wait for the internal reset to settle before the first
-        # WREG. Without this delay the WREG is ACKed on the bus but the
-        # register update is lost (e.g. CONFIG1 reads back as 0x00).
+        # Conservative settle delay before the first WREG. The datasheet
+        # (8.4.1.3) requires no delay after the RESET command; bench testing
+        # (01a2922d) saw CONFIG1 writes dropped without it.
         time.sleep(self.reset_settle_us)
 
     def _read_reg_response(self, reg):
@@ -469,7 +475,9 @@ class ADS122C04:
                     " (no response from I2C address 0x%x)"
                     % (reg, self.i2c.get_i2c_address()))
             read_val = params['response'][0]
-            mask = 0xFF & ~DRDY_MASK if reg == 0x02 else 0xFF
+            # CONFIG2 bit 7 (DRDY) is a read-only flag; it is not written,
+            # so mask it out (REG2_DRDY_MASK = 0x7F) before comparing.
+            mask = REG2_DRDY_MASK if reg == 0x02 else 0xFF
             if (read_val & mask) != (written & mask):
                 raise self.printer.command_error(
                     "ADS122C04 register 0x%x writeback mismatch: wrote 0x%02x,"

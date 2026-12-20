@@ -5405,15 +5405,16 @@ sensor_type: ads122c04
 #   Selects how the driver waits for a new conversion result.
 #     gpio     - Wait on the external nDRDY GPIO pin. Lowest latency;
 #                requires wiring DRDY pin from breakout board to MCU GPIO.
-#     register - Poll the STATUS_REG[7] bit over I2C. No wire needed but adds
-#                I2C latency per sample. Sufficient for z-offset probing;
-#                recommend gpio mode for continuous sampling like auto-PA.
+#     register - Poll the DRDY conversion-ready flag (CONFIG2 bit 7, read
+#                only) over I2C. No wire needed but adds I2C latency per
+#                sample. Sufficient for z-offset probing; recommend gpio mode
+#                for continuous sampling like auto-PA.
 #   The default is 'register'.
 data_ready_pin:
 #   Pin connected to the ADS122C04 data ready (DRDY) line. Required only when
 #   drdy_sync is set to 'gpio' (see above). When drdy_sync is 'register', the
-#   driver polls the STATUS_REG[7] bit over I2C instead and this parameter is
-#   ignored.
+#   driver polls the DRDY flag (CONFIG2 bit 7) over I2C instead and this
+#   parameter is ignored.
 #gain: 128
 #   Valid gain values are 128, 64, 32, 16, 8, 4, 2, 1
 #   The default is 128
@@ -5436,29 +5437,32 @@ data_ready_pin:
 #   'AIN1_AVSS', 'AIN2_AVSS', 'AIN3_AVSS', 'AVDD_AVSS_4', 'AVDD_AVSS_2' and
 #   'AVDD_AVSS'. The default is AIN0_AIN1.
 #vref:
-#   The selected voltage reference. Valid values are: 'internal', 'external'
+#   The selected voltage reference (CONFIG1 bits [2:1]). Valid values are:
+#   'internal', 'external'
 #   (the external reference between REFP and REFN; 'external_0' is accepted as
 #   an alias) and 'avdd' (the analog supply between AVDD and AVSS). The
 #   maximum supported reference voltage is VDD minus 0.3 V (absolute max 5.5 V).
 #   Internal bandgap nominal: ~2.048 V. The default is 'internal'.
 #burnout_current_sources: False
-#   Enable the internal burnout current sources. The default is False.
+#   Enable the internal burnout current sources (BCS, CONFIG2 bit 3).
+#   The default is False.
 #conversion_mode: continuous
 #   Conversion mode: 'continuous' (CM[3]=1, conversions run continuously) or
 #   'single_shot' (CM[3]=0, one conversion per START/SYNC command; the MCU
 #   restarts a conversion after each sample). The default is 'continuous'.
 #reset_settle_us: 1000
-#   Delay in microseconds after the RESET command (0x06) before the driver
-#   sends the first configuration register write (t_RESET). The ADS122C04
-#   ACKs I2C writes while its internal reset is still completing, but the
-#   register update is dropped, so without this delay a configuration write
-#   can be lost (CONFIG1 reads back as its reset default 0x00 instead of the
-#   written value). Valid range is 100 to 10000 microseconds. The default
-#   is 1000 (1 ms), matching the Adafruit reference driver.
+#   Conservative delay in microseconds after the RESET command (0x06) before
+#   the driver sends the first configuration register write. The TI datasheet
+#   (SBAS751B section 8.4.1.3) states that no delay is required after the
+#   RESET command once the I2C START/STOP timing is met; bench testing lost
+#   CONFIG1 writes without a wait, so the driver keeps this delay (CONFIG1
+#   otherwise reads back as its reset default 0x00 instead of the written
+#   value). Valid range is 100 to 10000 microseconds. The default is 1000
+#   (1 ms), matching the Adafruit reference driver.
 #temperature_sensor: False
 #   Enable periodic snapshots of the ADS122C04 internal temperature sensor.
 #   When enabled, the driver briefly pauses load cell bulk readings, switches
-#   the ADC to temperature sensor mode (TS bit in configuration register 1),
+#   the ADC to temperature sensor mode (TS bit 0, CONFIG1 bit 0),
 #   averages a few conversions, restores the configured registers and
 #   resumes load cell readings. The latest reading in degrees Celsius is
 #   reported as "temperature" in the sensor status (and read failure counter
