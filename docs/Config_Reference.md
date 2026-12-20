@@ -5447,6 +5447,14 @@ data_ready_pin:
 #   Conversion mode: 'continuous' (CM[3]=1, conversions run continuously) or
 #   'single_shot' (CM[3]=0, one conversion per START/SYNC command; the MCU
 #   restarts a conversion after each sample). The default is 'continuous'.
+#reset_settle_us: 1000
+#   Delay in microseconds after the RESET command (0x06) before the driver
+#   sends the first configuration register write (t_RESET). The ADS122C04
+#   ACKs I2C writes while its internal reset is still completing, but the
+#   register update is dropped, so without this delay a configuration write
+#   can be lost (CONFIG1 reads back as its reset default 0x00 instead of the
+#   written value). Valid range is 100 to 10000 microseconds. The default
+#   is 1000 (1 ms), matching the Adafruit reference driver.
 #temperature_sensor: False
 #   Enable periodic snapshots of the ADS122C04 internal temperature sensor.
 #   When enabled, the driver briefly pauses load cell bulk readings, switches

@@ -4,6 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
+import time
 from . import bulk_sensor, bus
 
 #
@@ -106,6 +107,13 @@ class ADS122C04:
         self.conversion_mode = config.getchoice(
             'conversion_mode', {'continuous': 1, 'single_shot': 0},
             default='continuous')
+        # Settle delay after the RESET command (t_RESET). The ADS122C04
+        # ignores register writes while its internal reset completes, even
+        # though the I2C interface still ACKs them, so the first WREG must
+        # not be sent until the device has settled. Default 1 ms matches the
+        # Adafruit reference driver.
+        self.reset_settle_us = config.getfloat(
+            'reset_settle_us', 1000., minval=100., maxval=10000.) * 1e-6
         # Internal temperature sensor snapshots (opt-in)
         self.temperature_sensor = config.getboolean(
             'temperature_sensor', default=False)
@@ -424,10 +432,17 @@ class ADS122C04:
 
     def reset(self):
         self._send_command(RESET_CMD)
+        # t_RESET: wait for the internal reset to settle before the first
+        # WREG. Without this delay the WREG is ACKed on the bus but the
+        # register update is lost (e.g. CONFIG1 reads back as 0x00).
+        time.sleep(self.reset_settle_us)
+
+    def _read_reg_response(self, reg):
+        cmd = [RREG_CMD_START | ((reg << RREG_SHIFT) & RREG_MASK)]
+        return self.i2c.i2c_read(cmd, 1)
 
     def _read_reg(self, reg):
-        cmd = [RREG_CMD_START | ((reg << RREG_SHIFT) & RREG_MASK)]
-        params = self.i2c.i2c_read(cmd, 1)
+        params = self._read_reg_response(reg)
         if params is None:
             # fileoutput/batch mode has no response data
             return 0
@@ -445,15 +460,22 @@ class ADS122C04:
         is_fileoutput = self.mcu.is_fileoutput()
         for reg in range(len(self.reg_values)):
             written = self.reg_values[reg]
-            read_val = self._read_reg(reg)
-            mask = 0xFF & ~DRDY_MASK if reg == 0x02 else 0xFF
+            params = self._read_reg_response(reg)
             if is_fileoutput:
                 continue
+            if params is None or not params.get('response'):
+                raise self.printer.command_error(
+                    "ADS122C04 I2C read failed for register 0x%x - bus error"
+                    " (no response from I2C address 0x%x)"
+                    % (reg, self.i2c.get_i2c_address()))
+            read_val = params['response'][0]
+            mask = 0xFF & ~DRDY_MASK if reg == 0x02 else 0xFF
             if (read_val & mask) != (written & mask):
                 raise self.printer.command_error(
-                    "Failed to set ADS122C04 register [0x%x] to 0x%x:"
-                    " got 0x%x. This may be a connection problem"
-                    " (e.g. faulty wiring)" % (reg, written, read_val))
+                    "ADS122C04 register 0x%x writeback mismatch: wrote 0x%02x,"
+                    " read 0x%02x (I2C transport is working; the write was"
+                    " ACKed but not applied - check reset_settle_us)"
+                    % (reg, written & mask, read_val & mask))
 
     def start_conversions(self):
         self._send_command(START_SYNC_CMD)
