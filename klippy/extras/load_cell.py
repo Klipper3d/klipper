@@ -219,6 +219,19 @@ class LoadCellGuidedCalibrationHelper:
             "The SAVE_CONFIG command will update the printer config file"
             " with the above and restart the printer."
             % (self._counts_per_gram, self._tare_counts))
+        # Print burnout current source status if sensor supports it
+        try:
+            sensor = self.load_cell.sensor
+            burnout_state = getattr(sensor, 'get_burnout_state', None)
+            if burnout_state:
+                left_ok, right_ok = burnout_state()
+                left_str = "OK" if left_ok else "OPEN"
+                right_str = "OK" if right_ok else "OPEN"
+                self.gcode.respond_info(
+                    "Burnout current sources: LEFT=%s, RIGHT=%s"
+                    % (left_str, right_str))
+        except Exception:
+            pass  # Sensor doesn't support burnout state; skip silently
         self.load_cell.tare(self._tare_counts)
 
     cmd_ABORT_help = "Abort load cell calibration tool"

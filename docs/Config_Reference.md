@@ -5271,6 +5271,10 @@ difference is too small, the error reports both the measured difference and
 the minimum needed, in counts and in grams (e.g. "Reading difference too small
 (1230 counts, 12 g). Minimum needed: 83886 counts (839 g).").
 
+When the sensor supports burnout detection (e.g. ADS122C04), the `ACCEPT`
+summary output also reports the burnout current source status:
+`Burnout current sources: LEFT=<OK|OPEN>, RIGHT=<OK|OPEN>`.
+
 #### CS1237
 
 The CS1237 sensor backend supports both `[load_cell]` and
