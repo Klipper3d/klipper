@@ -358,6 +358,28 @@ as a starting point for manual attempts. Once a successful probe
 attempt is completed then one can return to the main steps described
 above starting at the "refine" stage.
 
+### Using tap for Z height calibration
+
+Once "tap" probing has been calibrated, it is possible to perform
+[Z height calibration](#calibrating-z-heights) without using the
+"paper test" by running
+`PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe MANUAL_METHOD=tap`.
+The tool will then use the nozzle contact point found by the "tap" as
+the Z=0 position.
+
+Note that one would typically run the "paper test" at room
+temperatures in hope that the
+[thermal expansion of the hotend](Bed_Level.md#the-paper-test) is
+similar to the thickness of the paper.
+
+In contrast, if one calibrates the Z heights using "tap" then one
+would typically run the calibration at (or near) printing temperatures
+so that measurements are taken after thermal expansion.
+
+In either case, it is recommended to arrange for similar printer
+temperatures between Z height calibration and subsequent default,
+"scan", and "rapid_scan" probe attempts.
+
 ### Performing initial calibration when homing with probe
 
 It is possible to use an eddy current probe to home a Z axis. To use
@@ -444,6 +466,8 @@ section. If they do not, or if the stock calibration does not perform well on
 your system, the `temperature_probe` module offers a manual calibration
 procedure via the `TEMPERATURE_PROBE_CALIBRATE` gcode command.
 
+### Thermal drift calibration procedure
+
 Prior to performing calibration the user should have an idea of what the
 maximum attainable temperature probe coil temperature is.  This temperature
 should be used to set the `TARGET` parameter of the
@@ -501,9 +525,23 @@ to perform thermal drift calibration:
 As one may conclude, the calibration process outlined above is more challenging
 and time consuming than most other procedures.  It may require practice and several attempts to achieve an optimal calibration.
 
+### Automating thermal drift calibration with tap
+
+If "tap" probing has been configured (see
+[tap calibration](#tap-calibration)), the manual probes may be
+automated by adding `MANUAL_METHOD=tap` to the
+`TEMPERATURE_PROBE_CALIBRATE` command (for example,
+`TEMPERATURE_PROBE_CALIBRATE PROBE=my_probe TARGET=80
+MANUAL_METHOD=tap`). Each sample then starts with a "tap" probe at the
+calibration position instead of a "paper test", and subsequent samples
+are taken without user interaction as the coil temperature rises. The
+nozzle must be clean, and the probe coil must also be above the bed at
+the calibration position, as the "tap" is detected with the probe
+coil.
+
 ## Errors description
 
-### Possible homing errors and actionables:
+### Possible homing errors
 
 - Sensor error
   - Check logs for detailed error
@@ -513,7 +551,8 @@ and time consuming than most other procedures.  It may require practice and seve
 - Invalid read data
   - Same as I2C
 
-Possible sensor errors and actionables:
+### Possible sensor errors
+
 - Frequency over valid hard range
   - Check frequency configuration
   - Hardware fault
@@ -536,7 +575,7 @@ temperature or increase `reg_drive_current` by 1-2 from the calibrated value.
 
 Generally, it is like an engine check light. It may indicate an issue.
 
-### Possible TAP errors and actionables:
+### Possible tap errors
 
 - insufficient lift (A vs B) - too small Z window received by the code
   - LIFT_SPEED/printer.max_z_velocity too low - must be at least 2.5
