@@ -5260,7 +5260,9 @@ sensor_type:
 #sensor_orientation:
 #   Change the sensor's orientation. Can be either 'normal' or 'inverted'.
 #   The default is 'normal'. Use 'inverted' if the sensor reports a
-#   decreasing force value when placed under load.
+#   decreasing force value when placed under load. The ACCEPT command warns
+#   (but does not reject) if the measured calibration slope conflicts with
+#   this setting.
 ```
 
 During `LOAD_CELL_CALIBRATE`, the `CALIBRATE` step requires the reading to

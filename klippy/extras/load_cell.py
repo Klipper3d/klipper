@@ -10,7 +10,7 @@ from . import ads122c04
 from . import cs1237
 from . import ads131m0x
 from .bulk_sensor import BatchWebhooksClient
-import collections, itertools
+import collections, itertools, logging
 # We want either Python 3's zip() or Python 2's izip() but NOT 2's zip():
 zip_impl = zip
 try:
@@ -153,7 +153,7 @@ class LoadCellGuidedCalibrationHelper:
         self.printer = printer
         self.gcode = printer.lookup_object('gcode')
         self.load_cell = load_cell
-        self._tare_counts = self._counts_per_gram = None
+        self._tare_counts = self._counts_per_gram = self._cal_counts = None
         self.tare_percent = 0.
         self.register_commands()
         self.gcode.respond_info(
@@ -216,6 +216,26 @@ class LoadCellGuidedCalibrationHelper:
     cmd_ACCEPT_help = "Accept calibration results and apply to load cell"
     def cmd_ACCEPT(self, gcmd):
         self.finalize(True)
+        self.check_slope_sign()
+
+    # P0 #4: warn (do not reject) if the calibrated slope sign conflicts
+    # with sensor_orientation
+    def check_slope_sign(self):
+        if self._cal_counts is None or self._tare_counts is None:
+            return
+        # Positive when the reading increases with applied force.
+        slope_sign = float(self._cal_counts) - float(self._tare_counts)
+        expected_positive = self.load_cell.invert > 0.
+        if slope_sign == 0. or (slope_sign > 0.) == expected_positive:
+            return
+        orientation = 'normal' if expected_positive else 'inverted'
+        msg = ("Warning: Calibration slope sign conflicts with "
+               "sensor_orientation \u2014 expected %s slope for '%s' "
+               "orientation, got %.0f counts difference"
+               % ('positive' if expected_positive else 'negative',
+                  orientation, slope_sign))
+        logging.warning(msg)
+        self.gcode.respond_info(msg)
 
     cmd_TARE_help = "Tare the load cell"
     def cmd_TARE(self, gcmd):
@@ -242,6 +262,7 @@ class LoadCellGuidedCalibrationHelper:
             return
         grams = gcmd.get_float("GRAMS", minval=50., maxval=25000.)
         cal_counts = self.load_cell.avg_counts()
+        self._cal_counts = cal_counts
         cal_percent = self.load_cell.counts_to_percent(cal_counts)
         c_per_g = self.counts_per_gram(grams, cal_counts)
         range_min, range_max = self.load_cell.saturation_range()
