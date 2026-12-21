@@ -5263,6 +5263,12 @@ sensor_type:
 #   decreasing force value when placed under load.
 ```
 
+During `LOAD_CELL_CALIBRATE`, the `CALIBRATE` step requires the reading to
+differ from the `TARE` reading by at least 1% of the sensor's full range. If the
+difference is too small, the error reports both the measured difference and
+the minimum needed, in counts and in grams (e.g. "Reading difference too small
+(1230 counts, 12 g). Minimum needed: 83886 counts (839 g).").
+
 #### CS1237
 
 The CS1237 sensor backend supports both `[load_cell]` and

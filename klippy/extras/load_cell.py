@@ -244,10 +244,6 @@ class LoadCellGuidedCalibrationHelper:
         cal_counts = self.load_cell.avg_counts()
         cal_percent = self.load_cell.counts_to_percent(cal_counts)
         c_per_g = self.counts_per_gram(grams, cal_counts)
-        cap_kg = self.capacity_kg(c_per_g)
-        gcmd.respond_info("Calibration value: %.2f%% (%i), Counts/gram: %.5f, \
-            Total capacity: +/- %0.2fKg"
-                % (cal_percent, cal_counts, c_per_g, cap_kg))
         range_min, range_max = self.load_cell.saturation_range()
         if cal_counts >= range_max or cal_counts <= range_min:
             raise self.printer.command_error(
@@ -258,10 +254,26 @@ class LoadCellGuidedCalibrationHelper:
                 "ERROR: Tare and Calibration readings are the same!\n"
                 "Check wiring and validate sensor with READ_LOAD_CELL command.")
         if (abs(cal_percent - self.tare_percent)) < 1.:
+            # P0: report the measured difference and the 1% gate, in both
+            # counts and grams, so the user knows how much force is needed.
+            count_diff = abs(cal_counts - self._tare_counts)
+            min_counts = range_max / 100.
+            if c_per_g > 0.:
+                msg = ("ERROR: Reading difference too small (%d counts, "
+                       "%.0f g). Minimum needed: %d counts (%.0f g).\n"
+                       % (int(count_diff), count_diff / c_per_g,
+                          int(min_counts), min_counts / c_per_g))
+            else:
+                msg = ("ERROR: Reading difference too small (%d counts). "
+                       "Minimum needed: %d counts.\n"
+                       % (int(count_diff), int(min_counts)))
             raise self.printer.command_error(
-                "ERROR: Tare and Calibration readings are less than 1% "
-                "different!\n"
-                "Use more force when calibrating or a higher sensor gain.")
+                msg + "Use more force when calibrating or a higher sensor "
+                      "gain.")
+        cap_kg = self.capacity_kg(c_per_g)
+        gcmd.respond_info("Calibration value: %.2f%% (%i), Counts/gram: %.5f, \
+            Total capacity: +/- %0.2fKg"
+                % (cal_percent, cal_counts, c_per_g, cap_kg))
         # only set _counts_per_gram after all errors are raised
         self._counts_per_gram = c_per_g
         if cap_kg < 1.:
