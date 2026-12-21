@@ -93,7 +93,9 @@ class LoadCellCommandHelper:
 
     cmd_CALIBRATE_LOAD_CELL_help = "Start interactive calibration tool"
     def cmd_LOAD_CELL_CALIBRATE(self, gcmd):
-        LoadCellGuidedCalibrationHelper(self.printer, self.load_cell)
+        helper = LoadCellGuidedCalibrationHelper(self.printer, self.load_cell)
+        helper.start_calibration()
+        self.load_cell.set_calibration_helper(helper)
 
     cmd_LOAD_CELL_READ_help = "Take a reading from the load cell"
     def cmd_LOAD_CELL_READ(self, gcmd):
@@ -154,6 +156,7 @@ class LoadCellGuidedCalibrationHelper:
         self.gcode = printer.lookup_object('gcode')
         self.load_cell = load_cell
         self._tare_counts = self._counts_per_gram = self._cal_counts = None
+        self._calibrating = False
         self.tare_percent = 0.
         self.register_commands()
         self.gcode.respond_info(
@@ -180,6 +183,13 @@ class LoadCellGuidedCalibrationHelper:
         register_command("CALIBRATE", self.cmd_CALIBRATE,
                          desc=self.cmd_CALIBRATE_help)
 
+    # P1 #3: track and expose whether a guided calibration is in progress
+    def start_calibration(self):
+        self._calibrating = True
+
+    def get_status(self, eventtime=None):
+        return {'calibrating': self._calibrating}
+
     # convert the delta of counts to a counts/gram metric
     def counts_per_gram(self, grams, cal_counts):
         return float(abs(int(self._tare_counts - cal_counts))) / grams
@@ -192,6 +202,8 @@ class LoadCellGuidedCalibrationHelper:
                 / 1000.)
 
     def finalize(self, save_results=False):
+        self._calibrating = False
+        self.load_cell.clear_calibration_helper(self)
         for name in ['ABORT', 'ACCEPT', 'TARE', 'CALIBRATE']:
             self.gcode.register_command(name, None)
         if not save_results:
@@ -211,10 +223,12 @@ class LoadCellGuidedCalibrationHelper:
 
     cmd_ABORT_help = "Abort load cell calibration tool"
     def cmd_ABORT(self, gcmd):
+        self._calibrating = False
         self.finalize(False)
 
     cmd_ACCEPT_help = "Accept calibration results and apply to load cell"
     def cmd_ACCEPT(self, gcmd):
+        self._calibrating = False
         self.finalize(True)
         self.check_slope_sign()
 
@@ -425,6 +439,7 @@ class LoadCell:
                                    minval=MIN_COUNTS_PER_GRAM, default=None)
         self.invert = config.getchoice('sensor_orientation',
                         {'normal': 1., 'inverted': -1.}, default="normal")
+        self._calibration_helper = None
         LoadCellCommandHelper(config, self)
         # Client support:
         self.clients = ApiClientHelper(printer)
@@ -464,6 +479,13 @@ class LoadCell:
     # get internal events of force data
     def add_client(self, callback):
         self.clients.add_client(callback)
+
+    def set_calibration_helper(self, helper):
+        self._calibration_helper = helper
+
+    def clear_calibration_helper(self, helper):
+        if self._calibration_helper is helper:
+            self._calibration_helper = None
 
     def tare(self, tare_counts):
         self.tare_counts = int(tare_counts)
@@ -563,6 +585,11 @@ class LoadCell:
                        'counts_per_gram': self.counts_per_gram,
                        'reference_tare_counts': self.reference_tare_counts,
                        'tare_counts': self.tare_counts})
+        helper = self._calibration_helper
+        if helper is not None:
+            status.update(helper.get_status(eventtime))
+        else:
+            status['calibrating'] = False
         status.update(self.sensor.get_status(eventtime))
         return status
 
