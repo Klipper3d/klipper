@@ -5495,6 +5495,10 @@ data_ready_pin:
 #   The pin each IDAC is routed to. Valid values are: 'none', 'AIN0', 'AIN1',
 #   'AIN2', 'AIN3', 'REFP' and 'REFN'. 'REFP0' and 'REFN0' are accepted as
 #   aliases for 'REFP' and 'REFN'. The default is 'none'.
+#   For external bridge excitation (most common), leave idac_current at
+#   'none'. For ADC-driven bridge excitation or burnout current source
+#   activation, set idac_current to the desired current level and route the
+#   current with idac_1_pin and idac_2_pin.
 ```
 
 #### ADS131M0x
