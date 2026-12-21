@@ -423,11 +423,10 @@ class LoadCell:
         overflows = msg.get("overflows")
         if data is None:
             return None
-        samples = []
-        for row in data:
-            # [time, grams, counts, tare_counts]
-            samples.append([row[0], self.counts_to_grams(row[1]), row[1],
-                            self.tare_counts])
+        tare = self.tare_counts
+        to_g = self.counts_to_grams
+        # (time, grams, counts, tare_counts)
+        samples = [(row[0], to_g(row[1]), row[1], tare) for row in data]
         msg = {'data': samples, 'errors': errors, 'overflows': overflows}
         self.clients.send(msg)
         return True
