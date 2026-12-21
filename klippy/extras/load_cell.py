@@ -221,6 +221,9 @@ class LoadCellGuidedCalibrationHelper:
     def cmd_TARE(self, gcmd):
         self._tare_counts = self.load_cell.avg_counts()
         self._counts_per_gram = None  # require re-calibration on tare
+        # Expose the new zero point immediately so get_status() and
+        # monitoring clients see it before ACCEPT.
+        self.load_cell.tare(self._tare_counts)
         self.tare_percent = self.load_cell.counts_to_percent(self._tare_counts)
         gcmd.respond_info("Load cell tare value: %.2f%% (%i)"
                           % (self.tare_percent, self._tare_counts))
