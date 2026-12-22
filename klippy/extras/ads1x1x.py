@@ -341,10 +341,8 @@ class ADS1X1X_pin:
         if sample is not None:
             # The sample is a signed 16 bit value (the low 4 bits are zero
             # on ADS101X), report negative single ended readings as 0
-            if sample & 0x8000:
-                sample -= 0x10000
-                if self.single_ended:
-                    sample = 0
+            sample -= (sample & 0x8000) << 1
+            sample = max(0, sample)
             target_value = sample / ADS111X_RESOLUTION
 
             # Thermistors expect a value between 0 and 1 to work. If we use a
