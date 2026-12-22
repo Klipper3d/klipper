@@ -249,14 +249,20 @@ class WinchFlexHelperTests(unittest.TestCase):
         helper.set_anchor_mode(0)
         kin.check_move(Move((10000.,10000.,10000.)))
         class Toolhead:
+            def __init__(self, fileoutput):
+                self.mcu = Mock(**{'is_fileoutput.return_value': fileoutput})
+                self.flush_step_generation = Mock()
             def wait_moves(self): pass
         class Command:
             def get_int(self, key, default=None, **kwargs): return 3 if key=='A' else default
             def respond_info(self, message): self.response=message
-        kin.toolhead=Toolhead()
-        command=Command()
-        kin.cmd_M666(command)
-        self.assertEqual(helper.anchor_mode, 3)
+        # Only file output flushes queued steps before the change.
+        for fileoutput in (False, True):
+            kin.toolhead=Toolhead(fileoutput)
+            command=Command()
+            kin.cmd_M666(command)
+            self.assertEqual(helper.anchor_mode, 3)
+            self.assertEqual(kin.toolhead.flush_step_generation.called, fileoutput)
         self.assertIn('cube_corner', command.response)
         with self.assertRaises(ValueError): helper.set_anchor_mode(4)
 
