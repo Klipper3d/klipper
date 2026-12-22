@@ -1936,6 +1936,18 @@ G28 always homes all axes, so this section does not work with [safe_z_home].
 
 M569.3 then reports how far each motor has turned since the last homing.
 
+With spool history compensation on (flex compensation with
+winch_strained_spool_storage or spool flattening, no winch_buildup_factor),
+G28 also tunes the strain storage. The rope that was on the drums before has
+an unknown history, so homing starts the history afresh. During the search it
+records the rope that each drum takes in or lets out at the pull the motor was
+told to keep. Once G28 has ended well, `printer.toolhead.spool_history.uncertain`
+is False. It turns True again when a line lets out more rope than G28 wound onto
+its drum, or if G28 fails after the search. It is a warning only. The lower lines
+usually get 150 to 250mm of known rope beyond their origin lengths, the top line
+none beyond its origin length unless G28 started further out. See
+https://hangprinter.org/homing/#strain-storage.
+
 ```
 [hangprinter_drives]
 can_interface: can0
@@ -1943,6 +1955,13 @@ can_interface: can0
 #simulation_link:
 #   In batch mode, use the simulated drives at this Unix socket instead.
 #   See scripts/simulate_homing.mjs in the hp-sim5 repository.
+#strain_tuning_height: 0
+#   With spool history compensation on, G28 lifts the nozzle this high
+#   after the search, at up to 600mm/s, before it goes to the origin. The
+#   lower lines then let out more rope and wind it in again at a known
+#   pull, so that taller prints stay on known rope. Lifting by H lengthens
+#   a lower line by about H*H/(2*r) for an anchor r away. A height out
+#   of reach is skipped. Values up to 3 add no lift. The default is 0.
 ```
 
 ### [gcode_arcs]

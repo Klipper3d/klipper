@@ -394,6 +394,95 @@ class WinchFlexHelperTests(unittest.TestCase):
             with self.assertRaises(configfile.error):
                 self.build_helper(FOUR_ANCHORS_DEFAULT, **options)
 
+    def tuned_helper(self, active=True):
+        ma, n = (2, 2, 2, 4), (2, 2, 2, 3)
+        helper = self.build_helper(
+            FOUR_ANCHORS_DEFAULT, mover_weight=2.0, min_force=[10.0] * 4,
+            max_force=[120.0] * 4, mechanical_advantage=ma, lines_per_axis=n,
+            strained_spool_storage=True)
+        helper.set_active(active)
+        turn = [2. * math.pi * 30. / u for u in ma]
+        for i, distance in enumerate(turn):
+            helper.set_spool_params(i, distance, 3200.)
+        homing = ffi.gc(lib.winch_homing_alloc(helper.ptr, turn), lib.winch_homing_free)
+        torque = ffi.new('double[]', 4)
+        # The search winds every line in by one and a half motor turns
+        for k in range(31):
+            lib.winch_homing_tick(homing, [-.05 * k] * 4, 1, torque)
+        return helper, homing, turn
+
+    def finish(self, homing):
+        pos, error = ffi.new('double[3]'), ffi.new('double[1]')
+        lib.winch_homing_finish(homing, pos, error, ffi.new('double[]', 4))
+
+    def test_homing_tunes_the_strain_storage_until_rope_of_unknown_history_pays_out(self):
+        helper, homing, turn = self.tuned_helper()
+        # The lines are wound anew, so the old history is gone and unknown
+        self.assertTrue(helper.is_uncertain())
+        for i in range(4):
+            enc, rest, coils = helper.get_spool_summary(i)
+            self.assertGreater(coils, 0)
+            # Rope wound at a known pull: the drum holds less rest length than its turns suggest
+            self.assertLess(-rest, -enc)
+            self.assertAlmostEqual(enc, -1.5 * turn[i], delta=.2 * turn[i])
+        self.finish(homing)
+        self.assertFalse(helper.is_uncertain())
+        helper.rebase_pose([0., 0., 0.])
+        helper.end_tuning(True)
+        self.assertFalse(helper.is_uncertain())
+        # Moves within the rope that homing wound are known; A pays out about 50 mm
+        helper.commit_pose([0., 50., 0.])
+        helper.commit_pose([0., 0., 0.])
+        self.assertFalse(helper.is_uncertain())
+        # A pays out 200 mm, more than the 140 mm homing wound
+        helper.commit_pose([0., 200., 0.])
+        self.assertTrue(helper.is_uncertain())
+
+    def test_until_g28_ends_the_tuning_may_let_the_lines_out_further(self):
+        helper, homing, _ = self.tuned_helper()
+        self.assertFalse(helper.is_tuning())
+        self.finish(homing)
+        self.assertTrue(helper.is_tuning())
+        helper.rebase_pose([0., 0., 0.])
+        # A tuning lift: A pays out 200 mm, beyond what the search wound, and
+        # winds in again at a known pull
+        helper.commit_pose([0., 200., 0.])
+        helper.commit_pose([0., 0., 0.])
+        helper.end_tuning(True)
+        self.assertFalse(helper.is_tuning())
+        self.assertFalse(helper.is_uncertain())
+        helper.commit_pose([0., 200., 0.])
+        helper.commit_pose([0., 0., 0.])
+        self.assertFalse(helper.is_uncertain())
+        helper.commit_pose([0., 260., 0.])
+        self.assertTrue(helper.is_uncertain())
+
+    def test_a_failure_after_the_search_leaves_the_strain_storage_uncertain(self):
+        helper, homing, _ = self.tuned_helper()
+        self.finish(homing)
+        helper.end_tuning(False)
+        self.assertTrue(helper.is_uncertain())
+        helper, homing, _ = self.tuned_helper()
+        self.finish(homing)
+        helper.end_tuning(True)
+        self.assertFalse(helper.is_uncertain())
+
+    def test_once_reset_to_the_baseline_all_rope_is_known(self):
+        helper, homing, _ = self.tuned_helper()
+        self.finish(homing)
+        helper.end_tuning(True)
+        helper.reset_physics_state()
+        helper.commit_pose([0., 200., 0.])
+        self.assertFalse(helper.is_uncertain())
+
+    def test_without_compensation_homing_leaves_the_history_uncertain(self):
+        helper, homing, _ = self.tuned_helper(active=False)
+        helper.reset_physics_state()
+        self.finish(homing)
+        self.assertTrue(helper.is_uncertain())
+        for i in range(4):
+            self.assertEqual(helper.get_spool_summary(i)[2], 0)
+
     def test_spool_timeline_flush_speculative_and_lifecycle_invariants(self):
         radius, steps_per_rev = 30.0, 3200.0
         ma, n = (2, 2, 2, 4), (2, 2, 2, 3)

@@ -323,6 +323,19 @@ class WinchFlexHelper:
             return
         self.ffi_lib.winch_flex_set_uncertain(self.ptr, 1 if uncertain else 0)
 
+    def is_tuning(self):
+        # Homing has tuned the strain storage, and G28 has not ended yet
+        if not self.ptr or self.ffi_lib is None:
+            return False
+        return bool(self.ffi_lib.winch_flex_is_tuning(self.ptr))
+
+    def end_tuning(self, success):
+        # G28 has ended; a failure after the strain storage tuning leaves the
+        # spool history uncertain
+        if not self.ptr or self.ffi_lib is None:
+            return
+        self.ffi_lib.winch_flex_end_tuning(self.ptr, 1 if success else 0)
+
     def is_uncertain(self):
         if not self.ptr or self.ffi_lib is None:
             return False

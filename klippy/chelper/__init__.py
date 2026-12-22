@@ -199,6 +199,8 @@ defs_kin_winch = """
     void winch_flex_set_shaper(struct winch_flex *wf, struct stepper_kinematics *shaper_sk);
     void winch_flex_set_uncertain(struct winch_flex *wf, int uncertain);
     int winch_flex_is_uncertain(const struct winch_flex *wf);
+    void winch_flex_end_tuning(struct winch_flex *wf, int success);
+    int winch_flex_is_tuning(const struct winch_flex *wf);
     int winch_flex_is_spool_tracked(const struct winch_flex *wf);
     void winch_flex_get_spool_summary(const struct winch_flex *wf, int axis,
         int use_checkpoint, double *enc_out, double *rest_out, int *count_out);

@@ -108,6 +108,12 @@ struct winch_flex {
     int timeline_count;
     int timeline_cap;
     uint32_t physics_generation;
+    // Strain storage tuning (G28): axes whose rope below the coils that homing
+    // wound has an unknown history. Paying out into it makes the history
+    // uncertain again.
+    uint32_t tuned_floor;
+    // Homing has tuned the strain storage, but G28 has not ended yet
+    int tuning_pending;
 };
 
 struct winch_stepper {
@@ -1314,6 +1320,8 @@ init_home_physics_states(struct winch_flex *wf, int uncertain)
     ++wf->physics_generation;
     hp_physics_state_init_home(&wf->physics_state, (uint16_t)wf->num_anchors,
                                flags, wf->omr_init, wf->physics_generation);
+    wf->tuned_floor = 0u;
+    wf->tuning_pending = 0;
     wf->checkpoint_state = wf->physics_state;
     wf->checkpoint_time = 0.;
     reset_timeline_cache(wf);
@@ -1398,6 +1406,30 @@ sample_trapq_coord(struct winch_flex *wf, struct trapq *tq, struct move *m,
     return move_get_coord(m, move_time);
 }
 
+// Would moving axis i to target (encoder mm, or rest mm if by_rest) pay out
+// more than the coils that the last strain storage tuning wound? Below them the
+// rope's history is unknown. Once the stack is used up, any payout is too much.
+// Until G28 ends, the tuning may still let a line out further: the rope that
+// it winds in again on the way back is known, and the floor moves with it.
+static int
+pays_below_tuning(const struct winch_flex *wf, const hp_spool_axis_state *s,
+                  int i, double target, int by_rest)
+{
+    if (wf->tuning_pending || !(wf->tuned_floor >> i & 1u) || !isfinite(target))
+        return 0;
+    double ahead = target - (by_rest ? s->rest_mm : s->enc_mm);
+    if (!(ahead > 0.))
+        return 0;
+    if (s->count == 0u)
+        return 1;
+    double known = 0.;
+    for (uint16_t k = 0u; k < s->count; ++k)
+        known += (double)s->coils[k].geom_mm
+            - (by_rest ? (double)s->coils[k].deficit_mm : 0.);
+    return ahead > known + 1e-6 * (1. + known);
+}
+
+
 static void
 commit_pose_on_state(struct winch_flex *wf, hp_physics_state *st,
                      double x, double y, double z)
@@ -1424,15 +1456,18 @@ commit_pose_on_state(struct winch_flex *wf, hp_physics_state *st,
             hp_physics_state_set_uncertain(st, 1);
         return;
     }
-    int comp = is_spool_history_compensated(wf);
+    int comp = is_spool_history_compensated(wf), below = 0;
     for (int i = 0; i < n; ++i) {
         if (!isfinite(rest[i]) || !isfinite(omr[i]))
             continue;
+        below |= pays_below_tuning(wf, &st->spool[i], i, rest[i], comp);
         if (comp)
             (void)hp_spool_commit_rest(&st->spool[i], rest[i], omr[i]);
         else
             (void)hp_spool_commit_enc(&st->spool[i], rest[i], omr[i]);
     }
+    if (below)
+        hp_physics_state_set_uncertain(st, 1);
 }
 
 static int
@@ -1708,10 +1743,13 @@ winch_flex_reconcile_motor_positions(struct winch_flex *wf, const double *motor_
             continue;
         }
         if (tracked) {
-            if (isfinite(omr[i]))
+            if (isfinite(omr[i])) {
+                if (pays_below_tuning(wf, &next.spool[i], i, enc_mm, 0))
+                    hp_physics_state_set_uncertain(&next, 1);
                 (void)hp_spool_commit_enc(&next.spool[i], enc_mm, omr[i]);
-            else
+            } else {
                 all_valid = 0;
+            }
         } else {
             if (fabs(enc_mm - next.spool[i].rest_mm) > 0.0 || next.spool[i].count > 0u) {
                 next.spool[i].count = 0u;
@@ -2191,6 +2229,12 @@ struct winch_homing {
     struct winch_flex *wf;
     struct hph_config config;
     struct hph_state state;
+    // Strain storage tuning: with spool history compensation on, homing winds
+    // every line at a known pull. It records that in the spool history, and
+    // the search counts the rope that comes off a drum at its real rest length.
+    int tuning;
+    double mm_per_turn[HPH_MAX_LINES];  // effector mm per motor turn
+    double start_turns[HPH_MAX_LINES];
 };
 
 static double
@@ -2249,6 +2293,7 @@ winch_homing_alloc(struct winch_flex *wf, const double *turn_distance)
         c->origin_length[i] = wf->distances_origin[i];
         double out = motor_position_to_relative_payout(wf, i, turn_distance[i]);
         double in = motor_position_to_relative_payout(wf, i, -turn_distance[i]);
+        h->mm_per_turn[i] = .5 * (out - in);
         c->mm_per_turn[i] = .5 * (out - in);
         c->mm_per_turn2[i] = .5 * (out + in);
         c->stretch0[i] = line_stretch(wf, i, 0., 1.);
@@ -2267,7 +2312,44 @@ winch_homing_alloc(struct winch_flex *wf, const double *turn_distance)
     }
     c->reach = .125 * nearest;
     hph_start(&h->state, c);
+    // Spool history compensation needs the stored strain known. The lines are
+    // about to be wound anew: start a history that homing fills in, and that
+    // stays uncertain until G28 has ended well.
+    h->tuning = is_spool_history_compensated(wf) && h->state.status == HPH_RUNNING;
+    if (h->tuning) {
+        init_home_physics_states(wf, 1);
+        // Rope that homing did not wind itself was most likely wound by an
+        // earlier session, at about the pull that holds the nozzle near the
+        // origin. Count it so while searching: that keeps the samples
+        // consistent with the rope homing winds, whatever tension it was.
+        for (int i = 0; i < c->n; ++i) {
+            double omr = axis_omr(wf, i, hold[i], 0);
+            if (isfinite(omr)) {
+                wf->physics_state.spool[i].omr_init = omr;
+                wf->physics_state.spool[i].rho_init = 1. - omr;
+            }
+        }
+    }
     return h;
+}
+
+// The rope each drum took in or let out since the last tick, at the pull the
+// motor was told to keep up during it. Returns the motor turns that the search
+// should see: the rope's rest length, in turns of fresh rope.
+static void
+homing_record(struct winch_homing *h, const double *turns, float *rest_turns)
+{
+    struct winch_flex *wf = h->wf;
+    for (int i = 0; i < h->config.n; ++i) {
+        if (h->state.ticks == 0)
+            h->start_turns[i] = turns[i];
+        hp_spool_axis_state *sp = &wf->physics_state.spool[i];
+        double enc = (turns[i] - h->start_turns[i]) * h->mm_per_turn[i];
+        double omr = axis_omr(wf, i, h->state.force[i], 0);
+        if (isfinite(omr))
+            (void)hp_spool_commit_enc(sp, enc, omr);
+        rest_turns[i] = h->start_turns[i] + sp->rest_mm / h->mm_per_turn[i];
+    }
 }
 
 double __visible
@@ -2283,8 +2365,12 @@ winch_homing_tick(struct winch_homing *h, const double *turns, int passed
                   , double *torque)
 {
     float t[HPH_MAX_LINES] = {0};
-    for (int i = 0; i < h->config.n; ++i)
-        t[i] = turns[i];
+    if (h->tuning) {
+        homing_record(h, turns, t);
+    } else {
+        for (int i = 0; i < h->config.n; ++i)
+            t[i] = turns[i];
+    }
     int status = hph_tick(&h->state, t, passed);
     for (int i = 0; i < h->config.n; ++i)
         torque[i] = -h->state.force[i] * h->config.mm_per_turn[i] * .001 / (2. * M_PI);
@@ -2317,8 +2403,8 @@ winch_homing_finish(struct winch_homing *h, double *pos, double *expected_error,
         wf->home_tension_found = 1;
         recalc_origin_geometry(wf);
     }
-    // Some line was wound anew, and how tight is not known
-    if (is_spool_history_tracked(wf))
+    // Some line was wound anew. Without tuning, how tight is not known.
+    if (is_spool_history_tracked(wf) && !h->tuning)
         winch_flex_set_uncertain(wf, 1);
 
     for (int j = 0; j < 3; ++j)
@@ -2332,6 +2418,53 @@ winch_homing_finish(struct winch_homing *h, double *pos, double *expected_error,
         double wanted = wf->enabled ? line_stretch(wf, i, length, forces[i])
                                     : wf->home_flex[i];
         double actual = line_stretch(wf, i, length, h->state.tension[i]);
-        extra_turns[i] = (actual - wanted) / h->config.mm_per_turn[i];
+        if (!h->tuning) {
+            extra_turns[i] = (actual - wanted) / h->config.mm_per_turn[i];
+            continue;
+        }
+        // Let out that much more rest length, wound at the tension it has now
+        hp_spool_axis_state *sp = &wf->physics_state.spool[i];
+        double omr = axis_omr(wf, i, h->state.tension[i], 0);
+        double enc = hp_spool_preview_enc(sp, sp->rest_mm + actual - wanted, omr);
+        if (!isfinite(enc) || !isfinite(omr)) {
+            extra_turns[i] = (actual - wanted) / h->config.mm_per_turn[i];
+            h->tuning = 0;
+            continue;
+        }
+        extra_turns[i] = (enc - sp->enc_mm) / h->mm_per_turn[i];
+        (void)hp_spool_commit_enc(sp, enc, omr);
     }
+    for (int i = 0; h->tuning && i < n; ++i) {
+        // Below the coils that homing wound, the rope is what it was
+        wf->physics_state.spool[i].omr_init = wf->omr_init[i];
+        wf->physics_state.spool[i].rho_init = 1. - wf->omr_init[i];
+    }
+    if (h->tuning) {
+        // Known from here on, unless G28 fails or rope of unknown history pays
+        // out: below the coils that homing wound, that is what is left.
+        for (int i = 0; i < n; ++i)
+            wf->tuned_floor |= 1u << i;
+        hp_physics_state_set_uncertain(&wf->physics_state, 0);
+        wf->tuning_pending = 1;
+    }
+    wf->checkpoint_state = wf->physics_state;
+    reset_timeline_cache(wf);
+}
+
+int __visible
+winch_flex_is_tuning(const struct winch_flex *wf)
+{
+    return wf && wf->tuning_pending;
+}
+
+// G28 has ended. If it failed after the strain storage was tuned, the motors
+// may have moved without the history knowing.
+void __visible
+winch_flex_end_tuning(struct winch_flex *wf, int success)
+{
+    if (!wf)
+        return;
+    if (!success && wf->tuning_pending)
+        hp_physics_state_set_uncertain(&wf->physics_state, 1);
+    wf->tuning_pending = 0;
 }

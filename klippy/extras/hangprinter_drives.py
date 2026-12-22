@@ -24,6 +24,7 @@ HOLD_TIME = .020
 MAX_SLIP = .05 # motor turns. More means that a motor does not hold its position
 LIFT_HEIGHT = 3.
 TRAVEL_SPEED = 100.
+TUNING_SPEED = 600. # mm/s, or max_velocity if that is lower
 
 HOMING_ERRORS = {
     1: "check the anchors, winch_mover_weight, winch_min_force and"
@@ -175,6 +176,11 @@ class HangprinterDrives:
         if (self.interface is None) == (self.simulation is None):
             raise config.error(
                 "hangprinter_drives needs can_interface or simulation_link")
+        # With spool history compensation on, homing records how tight it
+        # winds each line. Lifting the nozzle this high afterwards lets the
+        # lower lines out further, so that more of them is known.
+        self.tuning_height = config.getfloat('strain_tuning_height', 0.,
+                                             minval=0.)
         self.bus, self.drives = None, []
         self.in_torque_mode = False
         self.printer.register_event_handler("klippy:connect",
@@ -307,7 +313,9 @@ class HangprinterDrives:
             kin.clear_homing_state('xyz')
             if self.in_torque_mode:
                 self._stop()
+            kin.flex_helper.end_tuning(False)
             raise
+        kin.flex_helper.end_tuning(True)
     def _home(self, kin, homing_state):
         ffi_main, ffi_lib = chelper.get_ffi()
         toolhead, num = self.toolhead, len(self.drives)
@@ -335,8 +343,22 @@ class HangprinterDrives:
         kin.forget_transition()
         homing_state.set_axes([0, 1, 2])
         toolhead.set_position([*pos] + toolhead.get_position()[3:], 'xyz')
-        toolhead.manual_move([None, None, max(pos[2], 0.) + LIFT_HEIGHT],
-                             TRAVEL_SPEED)
+        top = [pos[0], pos[1], max(pos[2], 0.) + self.tuning_height]
+        lift = (self.tuning_height > LIFT_HEIGHT
+                and kin.flex_helper.is_tuning())
+        if lift and not kin.flex_helper.is_reachable(top):
+            lift = False
+            self.printer.lookup_object('gcode').respond_info(
+                "G28 skipped the strain storage tuning lift:"
+                " strain_tuning_height is out of reach")
+        if lift:
+            # Strain storage tuning: pay the lower lines out further, and wind
+            # them in again on the way down, at a known pull
+            toolhead.manual_move([None, None, top[2]], TUNING_SPEED)
+            toolhead.manual_move([0., 0., LIFT_HEIGHT], TUNING_SPEED)
+        else:
+            toolhead.manual_move([None, None, max(pos[2], 0.) + LIFT_HEIGHT],
+                                 TRAVEL_SPEED)
         toolhead.manual_move([0., 0., 0.], TRAVEL_SPEED)
         toolhead.wait_moves()
         turns = self.read_encoders()
