@@ -729,6 +729,9 @@ winch_spring_constant:
 #   EA/L. Use "intrinsic 20000.0" for an independently established rope EA
 #   of 20000 N. A bare number retains legacy startup behavior and can
 #   represent an effective span stiffness. The default is 0.
+#   If flex compensation starts enabled, the first G28 or M666 F1 moves
+#   the motors to reel in the line stretch, relative to
+#   winch_home_tension. Homing again does not repeat it.
 winch_min_force:
 #   Algorithm-dependent pretension parameter, in Newtons per anchor.
 #   Tikhonov: soft pretension target. Forces below this value are

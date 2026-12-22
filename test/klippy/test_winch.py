@@ -1042,6 +1042,92 @@ class WinchFlexHelperTests(unittest.TestCase):
         for actual, start in zip(physical, initial):
             self.assertAlmostEqual(actual, start, delta=step_mm)
 
+    def test_startup_flex_stretches_the_lines_once(self):
+        # Flex enabled by the config must reel in the same stretch as homing
+        # with flex off and then sending M666 F1, and never do it twice.
+        step_mm, force, ea = 2 * math.pi * 40. / 3200, 40., 20000.
+        stretch = [force * (math.dist((0., 0., 0.), a) + 200.) / ea
+                   for a in FOUR_ANCHORS_DEFAULT]
+
+        def machine():
+            kin = WinchKinematics.__new__(WinchKinematics)
+            kin.flex_helper = self.build_helper(
+                FOUR_ANCHORS_DEFAULT, spring=ea, guy_wires=[200.] * 4,
+                min_force=[force] * 4, max_force=[force] * 4)
+            kin.flex_helper.set_active(True)
+            kin.toolhead, kin.stepper_enable, kin.force_move = Mock(), Mock(), Mock()
+            kin.pretension_speed, kin.pretension_accel = 3., 1.
+            kin.pretension_min_delta = .0005
+            kin.steppers = []
+            for i in range(4):
+                kin.flex_helper.set_spool_params(i, 2 * math.pi * 40., 3200)
+                st = MCU_stepper.__new__(MCU_stepper)
+                st._name = 'stepper_' + chr(ord('a') + i)
+                st._step_dist, st._mcu_position_offset = step_mm, 0.
+                st._stepper_kinematics = ffi.gc(
+                    lib.winch_stepper_alloc(kin.flex_helper.ptr, i), lib.free)
+                kin.steppers.append(st)
+            place(kin, (0., 0., 0.))
+            kin._unstretched_pose = [0., 0., 0.]
+            return kin
+
+        def place(kin, pose):
+            kin.toolhead.get_position.return_value = list(pose)
+            kin.set_position(list(pose), '')
+
+        def send(kin, command):
+            # Returns the motor moves in mm of line, or None when nothing moved
+            kin.force_move.manual_move.reset_mock()
+            if command == 'G28':
+                homing_state = Mock()
+                homing_state.set_homed_position.side_effect = lambda pos: place(kin, pos)
+                kin.home(homing_state)
+            else:
+                gcmd = Mock(error=RuntimeError)
+                gcmd.get_int.side_effect = lambda key, *a, **k: (
+                    int(command[-1]) if key == 'F' else None)
+                kin.cmd_M666(gcmd)
+            calls = kin.force_move.manual_move.call_args_list
+            return [call.args[1] for call in calls] or None
+
+        reel_in, release = [-s for s in stretch], stretch
+        for commands in (
+                (('G28', reel_in), ('G28', None), ('M666 F1', None)),
+                (('M666 F1', reel_in), ('G28', None), ('M666 F1', None)),
+                (('G28', reel_in), ('M666 F0', release), ('G28', None), ('M666 F1', reel_in)),
+                (('M666 F0', None), ('G28', None), ('M666 F1', reel_in), ('G28', None))):
+            kin = machine()
+            for step, (command, expected) in enumerate(commands):
+                with self.subTest(commands=[c for c, _ in commands], step=step):
+                    moved = send(kin, command)
+                    if expected is None:
+                        self.assertIsNone(moved)
+                    else:
+                        self.assertEqual(len(moved), 4)
+                        for delta, target in zip(moved, expected):
+                            self.assertAlmostEqual(delta, target, places=8)
+
+        # A retry after a failed transition must not repeat the finished motors
+        for setup, failing, retry, expected in (
+                ((), 'G28', 'G28', reel_in[1:]),
+                ((), 'M666 F1', 'M666 F1', reel_in[1:]),
+                (('G28',), 'M666 F0', 'M666 F0', release[1:]),
+                (('G28',), 'M666 F0', 'M666 F1', reel_in[:1])):
+            with self.subTest(failing=failing, retry=retry):
+                kin = machine()
+                for command in setup:
+                    send(kin, command)
+                manual_move = kin.force_move.manual_move
+                manual_move.side_effect = [None, RuntimeError('stopped')]
+                with self.assertRaises(RuntimeError):
+                    send(kin, failing)
+                manual_move.side_effect = None
+                moved = send(kin, retry)
+                self.assertEqual(len(moved), len(expected))
+                for delta, target in zip(moved, expected):
+                    self.assertAlmostEqual(delta, target, places=8)
+                self.assertIsNone(send(kin, retry))
+
     def test_four_anchor_near_singularity(self):
         helper = self.build_helper(FOUR_ANCHORS_PROBLEM)
         origin_lengths, _, _ = self.spool_lengths(helper, (0.0, 0.0, 0.0))

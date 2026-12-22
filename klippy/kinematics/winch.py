@@ -360,6 +360,11 @@ def _parse_m569_address(raw_value):
 
 
 class WinchKinematics:
+    # Pose where the motors were declared at startup, until they reel in the
+    # modeled line stretch there. None once the lines hold what flex assumes.
+    _unstretched_pose = None
+    # Line length each motor already moved in a transition that then failed
+    _partial_transition = {}
     def __init__(self, toolhead, config):
         self.printer = config.get_printer()
         self.toolhead = toolhead
@@ -431,6 +436,8 @@ class WinchKinematics:
         self.axes_max = toolhead.Coord([max(a) for a in acoords])
         # Initial boot state has unknown drum history until explicit WINCH_RESET_SPOOL_HISTORY; rebase without clearing it.
         self.set_position([0., 0., 0.], "xyz")
+        if self.flex_helper.is_active():
+            self._unstretched_pose = [0., 0., 0.]
         # Register timeline flush callback and homing/shutdown hooks
         self.motion_queuing = self.printer.lookup_object('motion_queuing', None)
         if self.motion_queuing is not None and hasattr(self.motion_queuing, 'register_flush_callback'):
@@ -562,6 +569,8 @@ class WinchKinematics:
             s.set_position(newpos)
         if len(newpos) >= 3:
             self._last_forward = list(newpos[:3])
+            if self._unstretched_pose is not None:
+                self._unstretched_pose = list(newpos[:3])
     def clear_homing_state(self, clear_axes):
         # XXX - homing not implemented
         pass
@@ -573,6 +582,16 @@ class WinchKinematics:
         self._homing_in_progress = False
         homing_state.set_axes([0, 1, 2])
         homing_state.set_homed_position([0., 0., 0.])
+        if self._transition_pending():
+            # Startup enabled flex, so apply the stretch once as M666 F1 does.
+            self._wait_for_winch_moves()
+            current_pos = list(self.toolhead.get_position())
+            try:
+                self._move_to_flex_state(
+                    current_pos, self._physical_motor_positions())
+            except Exception:
+                self.set_position(current_pos, "")
+                raise
     def check_move(self, move):
         if not self.flex_helper.is_reachable(move.end_pos):
             raise move.move_error("Move outside configured winch workspace")
@@ -640,6 +659,42 @@ class WinchKinematics:
             self._last_forward = list(current_pos[:3])
         gcmd.respond_info("Winch spool history reset and uncertainty cleared.")
 
+    def _transition_pending(self):
+        return (self._unstretched_pose is not None
+                or bool(self._partial_transition))
+
+    def _physical_motor_positions(self):
+        # Flex that starts enabled counts the line stretch in every commanded
+        # position. Leave it out until the motors have reeled it in.
+        commanded = [s.get_commanded_position()
+                     + self._partial_transition.get(s.get_name(), 0.)
+                     for s in self.steppers]
+        pose = self._unstretched_pose
+        if pose is None:
+            return commanded
+        stretched = [s.calc_position_from_coord(pose) for s in self.steppers]
+        self.flex_helper.set_active(False)
+        try:
+            unstretched = [s.calc_position_from_coord(pose)
+                           for s in self.steppers]
+        finally:
+            self.flex_helper.set_active(True)
+        return [pos - with_flex + without for pos, with_flex, without
+                in zip(commanded, stretched, unstretched)]
+
+    def _move_to_flex_state(self, current_pos, previous_motor_positions):
+        adjustments = self._apply_flex_transition(
+            current_pos, previous_motor_positions)
+        self._unstretched_pose = None
+        self._partial_transition = {}
+        delta_map = dict(adjustments)
+        executed = [prev + delta_map.get(s.get_name(), 0.)
+                    for prev, s in zip(previous_motor_positions, self.steppers)]
+        self.flex_helper.reconcile_motor_positions(
+            executed, current_pos, from_checkpoint=False)
+        self.set_position(current_pos, "")
+        return adjustments
+
     def _apply_flex_transition(self, current_pos, previous_motor_positions):
         moves = []
         for stepper, previous in zip(self.steppers, previous_motor_positions):
@@ -656,6 +711,10 @@ class WinchKinematics:
         accel = self.pretension_accel
         for stp, delta in moves:
             self.force_move.manual_move(stp, delta, speed, accel)
+            name = stp.get_name()
+            self._partial_transition = dict(
+                self._partial_transition,
+                **{name: self._partial_transition.get(name, 0.) + delta})
         return [(stp.get_name(), delta) for stp, delta in moves]
 
     def cmd_M666(self, gcmd):
@@ -675,13 +734,14 @@ class WinchKinematics:
             return
         requested = bool(param)
         current_state = self.flex_helper.is_active()
-        if requested == current_state:
+        stretch_pending = self._transition_pending()
+        if requested == current_state and not stretch_pending:
             gcmd.respond_info(
                 f"Winch flex compensation already {'enabled' if current_state else 'disabled'}.")
             return
         self._wait_for_winch_moves()
         current_pos = list(self.toolhead.get_position())
-        previous_motor_positions = [s.get_commanded_position() for s in self.steppers]
+        previous_motor_positions = self._physical_motor_positions()
         actual = (self.flex_helper.config_valid()
                   and self.flex_helper.set_active(requested))
         if requested and not actual:
@@ -689,21 +749,13 @@ class WinchKinematics:
                 "Unable to enable flex compensation; check winch configuration parameters.")
             return
         extra_msg = ""
-        if actual != current_state:
+        if actual != current_state or stretch_pending:
             try:
-                adjustments = self._apply_flex_transition(current_pos, previous_motor_positions)
+                adjustments = self._move_to_flex_state(current_pos, previous_motor_positions)
             except Exception as exc:
                 self.flex_helper.set_active(current_state)
                 self.set_position(current_pos, "")
                 raise gcmd.error(f"Failed to apply flex transition: {exc}")
-            delta_map = dict(adjustments)
-            executed = [
-                prev + delta_map.get(s.get_name(), 0.)
-                for prev, s in zip(previous_motor_positions, self.steppers)
-            ]
-            self.flex_helper.reconcile_motor_positions(
-                executed, current_pos, from_checkpoint=False)
-            self.set_position(current_pos, "")
             if adjustments:
                 deltas = ", ".join(
                     f"{name}:{delta:+.6f}" for name, delta in adjustments)
