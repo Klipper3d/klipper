@@ -6,6 +6,7 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 #include "forward_workspace.h"
+#include "hangprinter_homing.h"
 #include "swivel_pulley.h"
 #include "line_transforms.h"
 #include "sheave_route.h"
@@ -82,6 +83,8 @@ struct winch_flex {
     struct coord swivel_axis[WINCH_MAX_ANCHORS];
     // Direction-total tension in each line when the motors were zeroed at the origin (G5)
     double home_tension[WINCH_MAX_ANCHORS];
+    // Homing worked home_tension out because none was configured
+    int home_tension_found;
     // Direction-total tension at which prewound material on each drum was stored (S6; default 0 N)
     double initial_storage_tension[WINCH_MAX_ANCHORS];
     // L3 series structural compliance per axis in mm/N (frame, anchors, drives; default 0, never enters S4 spool storage)
@@ -2180,4 +2183,154 @@ winch_stepper_alloc(struct winch_flex *wf, int index)
     ws->sk.calc_position_cb = winch_stepper_calc_position;
     ws->sk.active_flags = AF_X | AF_Y | AF_Z;
     return &ws->sk;
+}
+
+// ---- Homing with torque mode and encoders (see hangprinter_homing.h) ----
+
+struct winch_homing {
+    struct winch_flex *wf;
+    struct hph_config config;
+    struct hph_state state;
+};
+
+static double
+line_stretch(const struct winch_flex *wf, int i, double length, double force)
+{
+    double ma = wf->mechanical_advantage[i] > 0 ? wf->mechanical_advantage[i] : 1.;
+    double spring_length = length * ma + wf->guy_wires[i];
+    double spring_k = wf->spring_constant > 0.
+        ? wf->spring_constant / fmax(spring_length, EPSILON) : 0.;
+    return hp_total_span_extension(force, spring_k, ma, wf->lines_per_axis[i],
+                                   wf->structural_compliance[i]);
+}
+
+static void
+homing_lengths(const void *ctx, const float pos[3], float length[])
+{
+    const struct winch_flex *wf = ctx;
+    struct coord p = {pos[0], pos[1], pos[2]}, exit;
+    for (int i = 0; i < wf->num_anchors; ++i)
+        length[i] = line_length(wf, i, &p, &exit);
+}
+
+void __visible
+winch_homing_free(struct winch_homing *h)
+{
+    free(h);
+}
+
+// turn_distance[] is how far one motor turn moves each stepper, in mm.
+// Returns NULL if this machine cannot be homed this way.
+struct winch_homing * __visible
+winch_homing_alloc(struct winch_flex *wf, const double *turn_distance)
+{
+    if (!wf || !turn_distance || wf->num_anchors < 4
+        || wf->num_anchors > HPH_MAX_LINES)
+        return NULL;
+    struct winch_homing *h = calloc(1, sizeof(*h));
+    if (!h)
+        return NULL;
+    h->wf = wf;
+    struct hph_config *c = &h->config;
+    c->n = wf->num_anchors;
+    c->weight_N = wf->mover_weight * 9.81;
+    c->lengths = homing_lengths;
+    c->ctx = wf;
+    double hold[WINCH_MAX_ANCHORS], nearest = 1.e9;
+    struct coord above = {0., 0., HPH_LANDING_Z};
+    compute_static_forces(wf, &above, hold, wf->flex_compensation_algorithm);
+    c->min_force = wf->min_force[0];
+    c->max_force = wf->max_force[0];
+    for (int i = 0; i < c->n; ++i) {
+        const struct coord *a = &wf->anchors[i];
+        c->anchor[i][0] = a->x;
+        c->anchor[i][1] = a->y;
+        c->anchor[i][2] = a->z;
+        c->origin_length[i] = wf->distances_origin[i];
+        double out = motor_position_to_relative_payout(wf, i, turn_distance[i]);
+        double in = motor_position_to_relative_payout(wf, i, -turn_distance[i]);
+        c->mm_per_turn[i] = .5 * (out - in);
+        c->mm_per_turn2[i] = .5 * (out + in);
+        c->stretch0[i] = line_stretch(wf, i, 0., 1.);
+        c->stretch1[i] = (line_stretch(wf, i, 1000., 1.) - c->stretch0[i]) * .001;
+        // The motor and spool seen from the line. A ballpark figure is enough,
+        // it only tells how briskly to steer.
+        const double rotor_inertia = 5.e-5; // kg m^2
+        double lever = c->mm_per_turn[i] * .001 / (2. * M_PI);
+        c->rotor_kg[i] = lever != 0. ? rotor_inertia / (lever * lever) : 0.;
+        c->hold_force[i] = hold[i];
+        c->min_force = fmaxf(c->min_force, wf->min_force[i]);
+        c->max_force = fminf(c->max_force, wf->max_force[i]);
+        double away = sqrt(a->x * a->x + a->y * a->y);
+        if (away > 1.)
+            nearest = fmin(nearest, away);
+    }
+    c->reach = .125 * nearest;
+    hph_start(&h->state, c);
+    return h;
+}
+
+double __visible
+winch_homing_tick_time(void)
+{
+    return HPH_TICK_S;
+}
+
+// One control step. turns[] is how far each motor has turned, positive pays out
+// line. Fills in motor torques in Nm with the same sign. Returns hph_status.
+int __visible
+winch_homing_tick(struct winch_homing *h, const double *turns, double *torque)
+{
+    float t[HPH_MAX_LINES] = {0};
+    for (int i = 0; i < h->config.n; ++i)
+        t[i] = turns[i];
+    int status = hph_tick(&h->state, t);
+    for (int i = 0; i < h->config.n; ++i)
+        torque[i] = -h->state.force[i] * h->config.mm_per_turn[i] * .001 / (2. * M_PI);
+    return status;
+}
+
+int __visible
+winch_homing_error(const struct winch_homing *h)
+{
+    return h->state.error;
+}
+
+// The nozzle has been found, and its position is about to be declared. Fills in
+// the position, how sure it is, and how much further each motor must turn before
+// its line is stretched the way the declared position implies: like the flex
+// model says, or with flex off like winch_home_tension. Without a configured home
+// tension that is the lowest tension that holds the nozzle still at the origin.
+void __visible
+winch_homing_finish(struct winch_homing *h, double *pos, double *expected_error,
+                    double *extra_turns)
+{
+    struct winch_flex *wf = h->wf;
+    int n = wf->num_anchors, tension_set = 0;
+    for (int i = 0; i < n; ++i)
+        tension_set |= wf->home_tension[i] > 0. && !wf->home_tension_found;
+    if (!tension_set) {
+        struct coord origin = {0., 0., 0.};
+        compute_static_forces(wf, &origin, wf->home_tension,
+                              wf->flex_compensation_algorithm);
+        wf->home_tension_found = 1;
+        recalc_origin_geometry(wf);
+    }
+    // Some line was wound anew, and how tight is not known
+    if (is_spool_history_tracked(wf))
+        winch_flex_set_uncertain(wf, 1);
+
+    for (int j = 0; j < 3; ++j)
+        pos[j] = h->state.pos[j];
+    *expected_error = hph_expected_error(&h->state);
+    struct coord found = {pos[0], pos[1], pos[2]}, exit;
+    double forces[WINCH_MAX_ANCHORS];
+    compute_static_forces(wf, &found, forces, wf->flex_compensation_algorithm);
+    for (int i = 0; i < n; ++i) {
+        double length = line_length(wf, i, &found, &exit);
+        double wanted = wf->enabled ? line_stretch(wf, i, length, forces[i])
+                                    : wf->home_flex[i];
+        double actual = line_stretch(wf, i, length, h->state.tension[i]);
+        extra_turns[i] = (actual - wanted) / h->config.mm_per_turn[i];
+    }
 }

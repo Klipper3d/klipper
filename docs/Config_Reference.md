@@ -1907,6 +1907,31 @@ allowing per-filament settings and runtime tuning.
 #   The speed of unretraction, in mm/s. The default is 10 mm/s.
 ```
 
+### [hangprinter_drives]
+
+ODrives of a cable winch machine on a CAN bus, one per winch. With this section,
+G28 finds the nozzle by itself: it tightens the lines in torque mode, flies a
+loop of a few seconds while reading the motor encoders, lowers the nozzle onto
+the bed, moves to the origin with the usual line tension and references the
+encoders there. Without it, G28 declares that the nozzle is at the origin.
+
+Every winch needs an m569_address, whose first part is the drive's CAN node id.
+Line forces stay between winch_min_force and winch_max_force. The minimum must
+overcome the friction in the motors. winch_mover_weight must be right to within
+20% or so. With flex compensation off, the lines end up with winch_home_tension,
+or with the lowest tension that holds the nozzle still if that is not set.
+
+M569.3 then reports how far each motor has turned since the last homing.
+
+```
+[hangprinter_drives]
+can_interface: can0
+#   The Linux network interface of the CAN bus.
+#simulation_link:
+#   In batch mode, use the simulated drives at this Unix socket instead.
+#   See scripts/simulate_homing.mjs in the hp-sim5 repository.
+```
+
 ### [gcode_arcs]
 
 Support for gcode arc (G2/G3) commands.

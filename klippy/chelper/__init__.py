@@ -26,7 +26,7 @@ SOURCE_FILES = [
 DEST_LIB = "c_helper.so"
 OTHER_FILES = [
     'list.h', 'serialqueue.h', 'stepcompress.h', 'steppersync.h',
-    'itersolve.h', 'pyhelper.h', 'trapq.h', 'pollreactor.h', 'msgblock.h', 'forward_workspace.h', 'swivel_pulley.h', 'line_transforms.h', 'sheave_route.h', 'spool_history.h', 'physics_state.h'
+    'itersolve.h', 'pyhelper.h', 'trapq.h', 'pollreactor.h', 'msgblock.h', 'forward_workspace.h', 'hangprinter_homing.h', 'swivel_pulley.h', 'line_transforms.h', 'sheave_route.h', 'spool_history.h', 'physics_state.h'
 ]
 
 defs_stepcompress = """
@@ -218,6 +218,15 @@ defs_kin_winch = """
         const struct hp_sheave_route *routes, size_t count, int use_checkpoint);
     struct stepper_kinematics *winch_stepper_alloc(struct winch_flex *wf,
         int index);
+    struct winch_homing *winch_homing_alloc(struct winch_flex *wf
+        , const double *turn_distance);
+    void winch_homing_free(struct winch_homing *h);
+    double winch_homing_tick_time(void);
+    int winch_homing_tick(struct winch_homing *h, const double *turns
+        , double *torque);
+    int winch_homing_error(const struct winch_homing *h);
+    void winch_homing_finish(struct winch_homing *h, double *pos
+        , double *expected_error, double *extra_turns);
 """
 
 defs_kin_extruder = """

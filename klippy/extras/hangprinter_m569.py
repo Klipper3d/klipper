@@ -85,7 +85,7 @@ class HangprinterM569:
         self.gcode.register_command('M569.4', self.cmd_M569_4,
                                     desc=self.cmd_M569_4_help)
 
-    cmd_M569_3_help = "Read motor encoder positions (placeholder for terminal-side simulation bridge)"
+    cmd_M569_3_help = "Read motor encoder positions (placeholder reply without [hangprinter_drives])"
     cmd_M569_4_help = "Set motor torque mode from requested line force (placeholder driver backend)"
 
     def _get_driver_lookup(self):
@@ -194,11 +194,20 @@ class HangprinterM569:
             gcmd.respond_raw("Error: M569: missing parameter 'P'")
             return
         driver_lookup = self._get_driver_lookup()
+        addresses = []
         for descriptor in drivers:
             resolution = self._resolve_driver_token(descriptor, driver_lookup)
             if 'error' in resolution:
                 gcmd.respond_raw(resolution['error'])
                 return
+            address = resolution['descriptor']['motor_address'] or {}
+            addresses.append(address.get('can_address'))
+        drives = self.printer.lookup_object('hangprinter_drives', None)
+        if drives is not None:
+            degrees = drives.encoder_degrees()
+            gcmd.respond_raw("[%s ]," % ("".join(
+                "%.2f, " % (degrees[address],) for address in addresses),))
+            return
         # The terminal bridge overrides this placeholder reply with simulated
         # encoder angles when hp-sim is attached over gcode_ws.
         gcmd.respond_raw("Error: M569.3: Message not received")

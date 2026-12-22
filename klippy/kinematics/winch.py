@@ -365,6 +365,8 @@ class WinchKinematics:
     _unstretched_pose = None
     # Line length each motor already moved in a transition that then failed
     _partial_transition = {}
+    # [hangprinter_drives], if configured
+    homing_drives = None
     def __init__(self, toolhead, config):
         self.printer = config.get_printer()
         self.toolhead = toolhead
@@ -580,6 +582,10 @@ class WinchKinematics:
         if hasattr(self.toolhead, 'flush_step_generation'):
             self.toolhead.flush_step_generation()
         self._homing_in_progress = False
+        if self.homing_drives is not None:
+            # Find the nozzle by means of the motor encoders
+            self.homing_drives.home(self, homing_state)
+            return
         homing_state.set_axes([0, 1, 2])
         homing_state.set_homed_position([0., 0., 0.])
         if self._transition_pending():
@@ -662,6 +668,11 @@ class WinchKinematics:
     def _transition_pending(self):
         return (self._unstretched_pose is not None
                 or bool(self._partial_transition))
+
+    def forget_transition(self):
+        # Homing has just given the lines the stretch that flex assumes
+        self._unstretched_pose = None
+        self._partial_transition = {}
 
     def _physical_motor_positions(self):
         # Flex that starts enabled counts the line stretch in every commanded
