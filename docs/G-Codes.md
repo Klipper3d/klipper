@@ -540,6 +540,23 @@ depend on the sensor type defined in the configuration.
 filament sensor on/off. If ENABLE is set to 0, the filament sensor
 will be disabled, if set to 1 it is enabled.
 
+### [filament_motion_sensor]
+
+These commands are available when a
+[filament_motion_sensor](Config_Reference.md#filament_motion_sensor)
+config section is enabled.
+
+#### FILAMENT_MOTION_SENSOR_RESET
+`FILAMENT_MOTION_SENSOR_RESET SENSOR=<sensor_name>`: Reset the runout
+distance relative to the current extruder position and mark filament as
+present.
+
+#### FILAMENT_MOTION_SENSOR_DELAY
+`FILAMENT_MOTION_SENSOR_DELAY SENSOR=<sensor_name> [DELAY=<seconds>]`:
+Defer runout checks for the specified time. The default is one second.
+A delay of zero cancels any current delay. Encoder events are still
+processed during the delay.
+
 ### [firmware_retraction]
 
 The following standard G-Code commands are available when the
