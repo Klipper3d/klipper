@@ -3,7 +3,7 @@
 # Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging
+import math, logging
 
 class GCodeMove:
     def __init__(self, config):
@@ -138,6 +138,8 @@ class GCodeMove:
             for axis, pos in self.axis_map.items():
                 if axis in params:
                     v = float(params[axis])
+                    if math.isnan(v) or math.isinf(v):
+                        raise ValueError("non-finite coordinate")
                     absolute_coord = self.absolute_coord
                     if axis == 'E':
                         v *= self.extrude_factor
@@ -151,7 +153,8 @@ class GCodeMove:
                         self.last_position[pos] = v + self.base_position[pos]
             if 'F' in params:
                 gcode_speed = float(params['F'])
-                if gcode_speed <= 0.:
+                if (math.isnan(gcode_speed) or math.isinf(gcode_speed)
+                    or gcode_speed <= 0.):
                     raise gcmd.error("Invalid speed in '%s'"
                                      % (gcmd.get_commandline(),))
                 self.speed = gcode_speed * self.speed_factor

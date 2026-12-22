@@ -3,10 +3,16 @@
 # Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, logging, collections, shlex, operator
+import os, re, math, logging, collections, shlex, operator
 
 class CommandError(Exception):
     pass
+
+def _parse_float(value):
+    val = float(value)
+    if math.isnan(val) or math.isinf(val):
+        raise ValueError("non-finite float")
+    return val
 
 # Custom "tuple" class for coordinates - add easy access to x, y, z components
 class Coord(tuple):
@@ -70,6 +76,8 @@ class GCodeCommand:
                 raise self.error("Error on '%s': missing %s"
                                  % (self._commandline, name))
             return default
+        if parser is float:
+            parser = _parse_float
         try:
             value = parser(value)
         except:

@@ -3,7 +3,10 @@
 # Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, logging, threading
+import os, math, logging, threading
+
+def _is_finite(val):
+    return not (math.isnan(val) or math.isinf(val))
 
 
 ######################################################################
@@ -70,8 +73,12 @@ class Heater:
         self.printer.register_event_handler("klippy:shutdown",
                                             self._handle_shutdown)
     def set_pwm(self, read_time, value):
-        if self.target_temp <= 0. or read_time > self.verify_mainthread_time:
+        if (not _is_finite(self.target_temp) or self.target_temp <= 0.
+            or read_time > self.verify_mainthread_time
+            or not _is_finite(value)):
             value = 0.
+        else:
+            value = max(0., min(self.max_power, value))
         if ((read_time < self.next_pwm_time or not self.last_pwm_value)
             and abs(value - self.last_pwm_value) < self.min_pwm_change):
             # No significant change in value - can suppress update
@@ -86,6 +93,10 @@ class Heater:
         #              self.last_temp, self.last_temp_time, self.target_temp)
     def temperature_callback(self, read_time, temp):
         with self.lock:
+            if not _is_finite(temp):
+                self.control.temperature_update(read_time, temp,
+                                                self.target_temp)
+                return
             time_diff = read_time - self.last_temp_time
             self.last_temp = temp
             self.last_temp_time = read_time
@@ -107,7 +118,7 @@ class Heater:
     def get_smooth_time(self):
         return self.smooth_time
     def set_temp(self, degrees):
-        if degrees and (degrees < self.min_temp or degrees > self.max_temp):
+        if degrees and not (self.min_temp <= degrees <= self.max_temp):
             raise self.printer.command_error(
                 "Requested temperature (%.1f) out of range (%.1f:%.1f)"
                 % (degrees, self.min_temp, self.max_temp))
@@ -131,7 +142,9 @@ class Heater:
             self.target_temp = 0.
         return old_control
     def alter_target(self, target_temp):
-        if target_temp:
+        if not _is_finite(target_temp):
+            target_temp = 0.
+        elif target_temp:
             target_temp = max(self.min_temp, min(self.max_temp, target_temp))
         self.target_temp = target_temp
     def stats(self, eventtime):
@@ -170,6 +183,10 @@ class ControlBangBang:
         self.max_delta = config.getfloat('max_delta', 2.0, above=0.)
         self.heating = False
     def temperature_update(self, read_time, temp, target_temp):
+        if not _is_finite(temp) or not _is_finite(target_temp):
+            self.heating = False
+            self.heater.set_pwm(read_time, 0.)
+            return
         if self.heating and temp >= target_temp+self.max_delta:
             self.heating = False
         elif not self.heating and temp <= target_temp-self.max_delta:
@@ -205,6 +222,9 @@ class ControlPID:
         self.prev_temp_deriv = 0.
         self.prev_temp_integ = 0.
     def temperature_update(self, read_time, temp, target_temp):
+        if not _is_finite(temp) or not _is_finite(target_temp):
+            self.heater.set_pwm(read_time, 0.)
+            return
         time_diff = read_time - self.prev_temp_time
         # Calculate change of temperature
         temp_diff = temp - self.prev_temp
