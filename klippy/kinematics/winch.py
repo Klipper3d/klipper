@@ -601,6 +601,13 @@ class WinchKinematics:
             },
         }
 
+    def _wait_for_winch_moves(self):
+        self.toolhead.wait_moves()
+        # File output has no MCU clock to wait for. Generate queued steps
+        # with the old winch geometry before changing it.
+        if self.toolhead.mcu.is_fileoutput():
+            self.toolhead.flush_step_generation()
+
     def cmd_WINCH_RESET_SPOOL_HISTORY(self, gcmd):
         """Explicitly initialize spool winding history to uniform baseline and clear uncertainty.
 
@@ -608,7 +615,7 @@ class WinchKinematics:
         uniform prewound material at the configured winch_initial_storage_tension baseline
         (default 0 N, independent of winch_home_tension), or at the optional TENSION= estimate.
         """
-        self.toolhead.wait_moves()
+        self._wait_for_winch_moves()
         raw_tension = gcmd.get('TENSION', None)
         if isinstance(raw_tension, str) and raw_tension.strip():
             try:
@@ -656,7 +663,7 @@ class WinchKinematics:
         if mode is not None:
             if mode == 3 and self.flex_helper.num != 8:
                 raise gcmd.error("CubeCorner anchor mode requires exactly 8 anchors")
-            self.toolhead.wait_moves()
+            self._wait_for_winch_moves()
             self.flex_helper.set_anchor_mode(mode)
         param = gcmd.get_int('F', None)
         if param is None:
@@ -672,7 +679,7 @@ class WinchKinematics:
             gcmd.respond_info(
                 f"Winch flex compensation already {'enabled' if current_state else 'disabled'}.")
             return
-        self.toolhead.wait_moves()
+        self._wait_for_winch_moves()
         current_pos = list(self.toolhead.get_position())
         previous_motor_positions = [s.get_commanded_position() for s in self.steppers]
         actual = (self.flex_helper.config_valid()
