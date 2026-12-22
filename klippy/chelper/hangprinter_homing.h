@@ -11,7 +11,7 @@
  * back one pulling force per line:
  *
  *   hph_start(&h, &config);
- *   while (hph_tick(&h, turns) == HPH_RUNNING) { apply h.force[]; wait HPH_TICK_S; }
+ *   while (hph_tick(&h, turns, 1) == HPH_RUNNING) { apply h.force[]; wait HPH_TICK_S; }
  *   if (h.status == HPH_DONE) { hold every motor; the nozzle is at h.pos, tensioned to h.tension[] }
  *
  * How it knows where it is: encoders only count from wherever they started, so each line has an
@@ -80,10 +80,11 @@ struct hph_state {
 
 	uint8_t moving, landing, releasing, waypoint, num_samples, quiet;
 	uint16_t phase_ticks;
+	float dt;                             /* s since the last tick */
 	uint8_t laps, stuck;
 	float drag;                           /* learned: force per rotor mass and line speed, 1/s */
 	float limit;                          /* strongest pull so far allowed, N */
-	float start_turns[HPH_MAX_LINES], last_turns[HPH_MAX_LINES], seen_turns[HPH_MAX_LINES];
+	float start_turns[HPH_MAX_LINES], last_turns[HPH_MAX_LINES];
 	float start_length[HPH_MAX_LINES];    /* the unknowns, mm */
 	float vel[3], push[3], lift[3];
 	float last_force[HPH_MAX_LINES];
@@ -492,7 +493,7 @@ static enum hph_status hph_tighten(struct hph_state *h, const float turns[])
 	bool winding = ramp < 1.0f, pulled = false;
 	for (int i = 0; i < c->n; ++i) {
 		if (h->ticks == 1) { h->start_turns[i] = h->last_turns[i] = turns[i]; }
-		const float v = (turns[i] - h->last_turns[i]) * c->mm_per_turn[i] / HPH_TICK_S;
+		const float v = (turns[i] - h->last_turns[i]) * c->mm_per_turn[i] / h->dt;
 		if (fabsf(v) > 150.0f) { winding = true; }
 		const float moved = (turns[i] - h->start_turns[i]) * c->mm_per_turn[i];
 		if (moved < -HPH_TOO_FAR * c->reach) { return hph_fail(h, HPH_STUCK_SLACK); }
@@ -550,12 +551,10 @@ static enum hph_status hph_release(struct hph_state *h, const float rel[], const
 	return (enum hph_status)h->status;
 }
 
-/* One control step of HPH_TICK_S */
 static enum hph_status hph_step(struct hph_state *h, const float turns[])
 {
 	const struct hph_config *c = h->cfg;
 	const int n = c->n;
-	h->ticks++;
 	h->phase_ticks++;
 	if (!h->moving) { return hph_tighten(h, turns); }
 
@@ -569,7 +568,7 @@ static enum hph_status hph_step(struct hph_state *h, const float turns[])
 		want[i] = hph_length(h, i, rel[i], h->tension[i]);
 	}
 	if (!hph_locate(c, want, false, h->pos, res, dir, 2)) { return hph_fail(h, HPH_NO_FIT); }
-	for (int j = 0; j < 3; ++j) { h->vel[j] += 0.7f * ((h->pos[j] - before[j]) / HPH_TICK_S - h->vel[j]); }
+	for (int j = 0; j < 3; ++j) { h->vel[j] += 0.7f * ((h->pos[j] - before[j]) / h->dt - h->vel[j]); }
 
 	if (h->releasing) { return hph_release(h, rel, (const float (*)[3])dir); }
 
@@ -596,7 +595,7 @@ static enum hph_status hph_step(struct hph_state *h, const float turns[])
 	hph_reference(h, ref, ref_vel, ref_acc);
 	const float behind = hph_distance(ref, h->pos);
 	const float pace = hph_clamp((60.0f - behind) / 40.0f, 0.0f, 1.0f);
-	h->leg_done += pace * HPH_TICK_S / h->leg_time;
+	h->leg_done += pace * h->dt / h->leg_time;
 	if (h->leg_done >= 1.0f) {
 		h->leg_done = 1.0f;
 		hph_reference(h, ref, ref_vel, ref_acc);
@@ -678,25 +677,22 @@ static enum hph_status hph_step(struct hph_state *h, const float turns[])
 }
 
 /* Call this every HPH_TICK_S with how far each motor has turned (positive pays out line, any zero
- * point), then apply h->force[]. `passed` is how many ticks ago the last call was, normally 1. Ticks
- * that were missed are filled in, because the speeds would come out wrong otherwise. */
+ * point), then apply h->force[]. `passed` is how many ticks ago the last call was, normally 1. A late
+ * tick has flown on for longer with the same forces, but ramps and rests only count forces that were
+ * really applied. */
 static enum hph_status hph_tick(struct hph_state *h, const float turns[], uint32_t passed)
 {
-	const int n = h->cfg->n;
+	if (h->status != HPH_RUNNING) { return (enum hph_status)h->status; }
 	if (h->ticks == 0) { passed = 1; }
-	if (h->status == HPH_RUNNING && passed > HPH_MAX_LATE) { return hph_fail(h, HPH_TOO_LATE); }
-	for (uint32_t k = 1; k <= passed && h->status == HPH_RUNNING; ++k) {
-		float now[HPH_MAX_LINES];
-		for (int i = 0; i < n; ++i) {
-			now[i] = k == passed ? turns[i] : h->seen_turns[i] + (turns[i] - h->seen_turns[i]) * (float)k / (float)passed;
-		}
-		if (hph_step(h, now) != HPH_RUNNING) { break; }
+	if (passed > HPH_MAX_LATE) { return hph_fail(h, HPH_TOO_LATE); }
+	h->dt = (float)passed * HPH_TICK_S;
+	h->ticks = (uint16_t)(h->ticks + passed);
+	if (hph_step(h, turns) == HPH_RUNNING) {
 		/* Whatever went wrong before this point, it must not reach the motors */
-		for (int i = 0; i < n; ++i) {
+		for (int i = 0; i < h->cfg->n; ++i) {
 			if (!hph_within(h->force[i], 0.0f, h->cfg->max_force)) { return hph_fail(h, HPH_NO_FIT); }
 		}
 	}
-	if (h->status != HPH_FAILED) { memcpy(h->seen_turns, turns, (size_t)n * sizeof(float)); }
 	return (enum hph_status)h->status;
 }
 
