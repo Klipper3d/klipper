@@ -365,8 +365,9 @@ class WinchKinematics:
     _unstretched_pose = None
     # Line length each motor already moved in a transition that then failed
     _partial_transition = {}
-    # [hangprinter_drives], if configured
+    # [hangprinter_drives], if configured. Moves then need homing first.
     homing_drives = None
+    _homed_axes = 'xyz'
     def __init__(self, toolhead, config):
         self.printer = config.get_printer()
         self.toolhead = toolhead
@@ -549,7 +550,12 @@ class WinchKinematics:
         if sheave_routes is None and not use_checkpoint:
             self._last_forward = result
         return result
+    def use_homing_drives(self, homing_drives):
+        self.homing_drives = homing_drives
+        self._homed_axes = ''
     def set_position(self, newpos, homing_axes):
+        self._homed_axes = ''.join(
+            a for a in 'xyz' if a in self._homed_axes or a in homing_axes)
         if getattr(self, '_homing_in_progress', False):
             self.flex_helper.reconcile_pose(newpos, from_checkpoint=True)
             th = getattr(self, 'toolhead', None)
@@ -574,8 +580,9 @@ class WinchKinematics:
             if self._unstretched_pose is not None:
                 self._unstretched_pose = list(newpos[:3])
     def clear_homing_state(self, clear_axes):
-        # XXX - homing not implemented
-        pass
+        if self.homing_drives is not None:
+            self._homed_axes = ''.join(
+                a for a in self._homed_axes if a not in clear_axes)
     def home(self, homing_state):
         # Ordinary homing only rebases software coordinates; it does not unwind/re-preload
         # the physical drum and must preserve tracked coils and any sticky uncertainty.
@@ -599,6 +606,8 @@ class WinchKinematics:
                 self.set_position(current_pos, "")
                 raise
     def check_move(self, move):
+        if self._homed_axes != 'xyz':
+            raise move.move_error("Must home axis first")
         if not self.flex_helper.is_reachable(move.end_pos):
             raise move.move_error("Move outside configured winch workspace")
     def get_status(self, eventtime):
@@ -613,7 +622,7 @@ class WinchKinematics:
                 'coils': coils,
             })
         return {
-            'homed_axes': 'xyz',
+            'homed_axes': self._homed_axes,
             'axis_minimum': self.axes_min,
             'axis_maximum': self.axes_max,
             'spool_history': {

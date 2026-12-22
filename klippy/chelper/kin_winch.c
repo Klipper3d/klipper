@@ -2208,7 +2208,7 @@ static void
 homing_lengths(const void *ctx, const float pos[3], float length[])
 {
     const struct winch_flex *wf = ctx;
-    struct coord p = {pos[0], pos[1], pos[2]}, exit;
+    struct coord p = {.x = pos[0], .y = pos[1], .z = pos[2]}, exit;
     for (int i = 0; i < wf->num_anchors; ++i)
         length[i] = line_length(wf, i, &p, &exit);
 }
@@ -2237,7 +2237,7 @@ winch_homing_alloc(struct winch_flex *wf, const double *turn_distance)
     c->lengths = homing_lengths;
     c->ctx = wf;
     double hold[WINCH_MAX_ANCHORS], nearest = 1.e9;
-    struct coord above = {0., 0., HPH_LANDING_Z};
+    struct coord above = {.z = HPH_LANDING_Z};
     compute_static_forces(wf, &above, hold, wf->flex_compensation_algorithm);
     c->min_force = wf->min_force[0];
     c->max_force = wf->max_force[0];
@@ -2279,12 +2279,13 @@ winch_homing_tick_time(void)
 // One control step. turns[] is how far each motor has turned, positive pays out
 // line. Fills in motor torques in Nm with the same sign. Returns hph_status.
 int __visible
-winch_homing_tick(struct winch_homing *h, const double *turns, double *torque)
+winch_homing_tick(struct winch_homing *h, const double *turns, int passed
+                  , double *torque)
 {
     float t[HPH_MAX_LINES] = {0};
     for (int i = 0; i < h->config.n; ++i)
         t[i] = turns[i];
-    int status = hph_tick(&h->state, t);
+    int status = hph_tick(&h->state, t, passed);
     for (int i = 0; i < h->config.n; ++i)
         torque[i] = -h->state.force[i] * h->config.mm_per_turn[i] * .001 / (2. * M_PI);
     return status;
@@ -2310,7 +2311,7 @@ winch_homing_finish(struct winch_homing *h, double *pos, double *expected_error,
     for (int i = 0; i < n; ++i)
         tension_set |= wf->home_tension[i] > 0. && !wf->home_tension_found;
     if (!tension_set) {
-        struct coord origin = {0., 0., 0.};
+        struct coord origin = {.x = 0.};
         compute_static_forces(wf, &origin, wf->home_tension,
                               wf->flex_compensation_algorithm);
         wf->home_tension_found = 1;
@@ -2323,7 +2324,7 @@ winch_homing_finish(struct winch_homing *h, double *pos, double *expected_error,
     for (int j = 0; j < 3; ++j)
         pos[j] = h->state.pos[j];
     *expected_error = hph_expected_error(&h->state);
-    struct coord found = {pos[0], pos[1], pos[2]}, exit;
+    struct coord found = {.x = pos[0], .y = pos[1], .z = pos[2]}, exit;
     double forces[WINCH_MAX_ANCHORS];
     compute_static_forces(wf, &found, forces, wf->flex_compensation_algorithm);
     for (int i = 0; i < n; ++i) {

@@ -1916,10 +1916,18 @@ the bed, moves to the origin with the usual line tension and references the
 encoders there. Without it, G28 declares that the nozzle is at the origin.
 
 Every winch needs an m569_address, whose first part is the drive's CAN node id.
-Line forces stay between winch_min_force and winch_max_force. The minimum must
-overcome the friction in the motors. winch_mover_weight must be right to within
-20% or so. With flex compensation off, the lines end up with winch_home_tension,
+Motors are never told to pull a line harder than winch_max_force. They pull with
+winch_min_force or more, except while they take up slack, and down to 60% of it to
+make up for drag. The minimum must overcome the friction in the motors. The nozzle
+is pushed onto the bed with up to twice the minimum, plus half the mover weight
+while it is more than 4mm above Z0. winch_mover_weight must be right to within 20%
+or so. With flex compensation off, the lines end up with winch_home_tension,
 or with the lowest tension that holds the nozzle still if that is not set.
+
+The machine must be homed, or its position declared with SET_KINEMATIC_POSITION,
+before it can move. If homing fails or Klipper shuts down, the motors stop pulling
+and hold their positions. A drive that has lost its CAN connection cannot be told
+to stop pulling, so keep a switch for the motor power within reach.
 
 M569.3 then reports how far each motor has turned since the last homing.
 

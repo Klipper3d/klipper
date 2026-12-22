@@ -9,7 +9,7 @@
 # the motor encoders, moves it to the origin and references the encoders there.
 # The search itself is in chelper/hangprinter_homing.h.
 import logging, math, socket, struct
-import chelper
+import chelper, stepper as stepper_module
 
 # ODrive's CANSimple protocol: message id = node id << 5 | command
 GET_ENCODER_ESTIMATES = 0x09
@@ -19,6 +19,7 @@ SET_INPUT_TORQUE = 0x0e
 TORQUE_CONTROL, POSITION_CONTROL, PASSTHROUGH = 1, 3, 1
 
 REPLY_TIMEOUT = .010
+SEND_RETRY_TIME, SEND_RETRIES = .001, 10
 LIFT_HEIGHT = 3.
 TRAVEL_SPEED = 100.
 
@@ -33,6 +34,7 @@ HOMING_ERRORS = {
     5: "the line movements do not match the configured anchors,"
        " rotation_distance or motor directions",
     6: "the nozzle hit something above the bed near the origin",
+    7: "the host was too busy to watch the motors",
 }
 
 # A real bus, by way of Linux SocketCAN
@@ -40,6 +42,7 @@ class CanBus:
     FRAME = struct.Struct('=IB3x8s')
     RTR_FLAG = 0x40000000
     def __init__(self, printer, interface):
+        self.printer = printer
         self.reactor = printer.get_reactor()
         self.sock = socket.socket(socket.PF_CAN, socket.SOCK_RAW,
                                   socket.CAN_RAW)
@@ -57,18 +60,35 @@ class CanBus:
         except OSError:
             return
         can_id, size, data = self.FRAME.unpack(frame)
-        if can_id in self.missing:
-            self.replies[can_id] = data[:size]
+        if can_id in self.missing and size == 8:
+            self.replies[can_id] = data
             self.missing.discard(can_id)
             if not self.missing:
                 self.completion.complete(None)
+    def _send_frame(self, *frame):
+        for retries_left in reversed(range(SEND_RETRIES)):
+            try:
+                self.sock.send(self.FRAME.pack(*frame))
+                return
+            except OSError as e:
+                # The transmit queue may just be full for the moment
+                if not retries_left:
+                    raise self.printer.command_error(
+                        "Unable to send to the motor drives: %s" % (e,))
+            self.reactor.pause(self.reactor.monotonic() + SEND_RETRY_TIME)
     def send(self, can_id, data):
-        self.sock.send(self.FRAME.pack(can_id, len(data), data))
+        self._send_frame(can_id, len(data), data)
     def request(self, can_ids):
+        # An answer that is here already is an old one
+        try:
+            while 1:
+                self.sock.recv(self.FRAME.size)
+        except OSError:
+            pass
         self.missing, self.replies = set(can_ids), {}
         self.completion = self.reactor.completion()
         for can_id in can_ids:
-            self.sock.send(self.FRAME.pack(can_id | self.RTR_FLAG, 8, b''))
+            self._send_frame(can_id | self.RTR_FLAG, 8, b'')
         self.completion.wait(self.reactor.monotonic() + REPLY_TIMEOUT)
         self.missing = set()
         return self.replies
@@ -123,14 +143,16 @@ class SimulationLink:
                 for can_id, reply in replies.items() if reply != '-'}
 
 class Drive:
-    def __init__(self, stepper, address):
+    def __init__(self, stepper, address, gearing=1.):
         self.stepper, self.address = stepper, address
         self.name = stepper.get_name()
-        self.turn_distance, steps = stepper.get_rotation_distance()
-        self.steps_per_turn = steps
+        # The encoder is on the motor, before any gears
+        rotation_distance, steps_per_rotation = stepper.get_rotation_distance()
+        self.turn_distance = rotation_distance / gearing
+        self.steps_per_turn = steps_per_rotation / gearing
         # The drive counts up where its motor turns forwards
         self.sign = -1. if stepper.get_dir_inverted()[0] else 1.
-        self.reference = 0.
+        self.reference = self.turns = 0.
     def can_id(self, command):
         return self.address << 5 | command
     def step_turns(self, print_time):
@@ -139,13 +161,14 @@ class Drive:
 
 class HangprinterDrives:
     def __init__(self, config):
-        self.printer = config.get_printer()
+        self.printer, self.config = config.get_printer(), config
         self.interface = config.get('can_interface', None)
         self.simulation = config.get('simulation_link', None)
         if (self.interface is None) == (self.simulation is None):
             raise config.error(
                 "hangprinter_drives needs can_interface or simulation_link")
         self.bus, self.drives = None, []
+        self.in_torque_mode = False
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:disconnect",
@@ -163,7 +186,9 @@ class HangprinterDrives:
                 raise self.printer.config_error(
                     "hangprinter_drives needs m569_address in section %s"
                     % (stepper.get_name(),))
-            self.drives.append(Drive(stepper, address['can_address']))
+            gearing = stepper_module.parse_gear_ratio(
+                self.config.getsection(stepper.get_name()), True)
+            self.drives.append(Drive(stepper, address['can_address'], gearing))
         try:
             if self.simulation is not None:
                 self.bus = SimulationLink(self.printer, self.simulation,
@@ -173,36 +198,40 @@ class HangprinterDrives:
         except OSError as e:
             raise self.printer.config_error(
                 "Unable to reach the motor drives: %s" % (e,))
-        kin.homing_drives = self
+        kin.use_homing_drives(self)
     def _handle_disconnect(self):
         if self.bus is not None:
+            if self.in_torque_mode:
+                self._hold_all()
             self.bus.close()
             self.bus = None
     # Low level commands
     def read_encoders(self):
         ids = [drive.can_id(GET_ENCODER_ESTIMATES) for drive in self.drives]
         replies = self.bus.request(ids)
-        turns = []
+        silent = None
         for drive, can_id in zip(self.drives, ids):
             data = replies.get(can_id, b'')
-            value = struct.unpack('<f', data[:4])[0] if len(data) >= 4 else None
-            if value is None or not math.isfinite(value):
-                raise self.printer.command_error(
-                    "No encoder reading from ODrive %d (%s)"
-                    % (drive.address, drive.name))
-            turns.append(value * drive.sign)
-        return turns
+            value = struct.unpack('<f', data[:4])[0] if data else math.nan
+            if math.isfinite(value):
+                drive.turns = value * drive.sign
+            else:
+                silent = silent or drive
+        if silent is not None:
+            raise self.printer.command_error(
+                "No encoder reading from ODrive %d (%s)"
+                % (silent.address, silent.name))
+        return [drive.turns for drive in self.drives]
     def _set_mode(self, drive, mode):
         self.bus.send(drive.can_id(SET_CONTROLLER_MODES),
                       struct.pack('<II', mode, PASSTHROUGH))
     def _set_torque(self, drive, torque):
         self.bus.send(drive.can_id(SET_INPUT_TORQUE),
                       struct.pack('<f', torque * drive.sign))
-    def _hold(self, turns):
-        for drive, value in zip(self.drives, turns):
-            self.bus.send(drive.can_id(SET_INPUT_POS),
-                          struct.pack('<fhh', value * drive.sign, 0, 0))
-            self._set_mode(drive, POSITION_CONTROL)
+    def _hold_at(self, drive, turns):
+        self.bus.send(drive.can_id(SET_INPUT_POS),
+                      struct.pack('<fhh', turns * drive.sign, 0, 0))
+        self._set_mode(drive, POSITION_CONTROL)
     def encoder_degrees(self):
         # How far each motor has turned since the last homing, by CAN address
         return {drive.address: (turns - drive.reference) * 360.
@@ -214,30 +243,40 @@ class HangprinterDrives:
         batch = self.toolhead.mcu.is_fileoutput()
         tick_time = ffi_lib.winch_homing_tick_time()
         torque = chelper.get_ffi()[0].new('double[]', len(self.drives))
-        next_tick = reactor.monotonic()
-        in_torque_mode = False
+        last_tick, passed = reactor.monotonic(), 1
         while 1:
             if batch:
                 self.toolhead.dwell(tick_time)
             else:
-                # Catch up on a late tick, but don't try to make up for a stall
-                next_tick = max(next_tick + tick_time, reactor.monotonic())
-                reactor.pause(next_tick)
+                now = reactor.pause(last_tick + tick_time)
+                passed = max(1, int((now - last_tick) / tick_time))
+                last_tick += passed * tick_time
             turns = self.read_encoders()
-            status = ffi_lib.winch_homing_tick(homing, turns, torque)
+            if self.printer.is_shutdown():
+                raise self.printer.command_error("Homing was interrupted")
+            status = ffi_lib.winch_homing_tick(homing, turns, passed, torque)
             if status:
                 break
+            enter, self.in_torque_mode = not self.in_torque_mode, True
             for i, drive in enumerate(self.drives):
                 self._set_torque(drive, torque[i])
-                if not in_torque_mode:
+                if enter:
                     self._set_mode(drive, TORQUE_CONTROL)
-            in_torque_mode = True
         if status != 1:
             error = ffi_lib.winch_homing_error(homing)
             raise self.printer.command_error(
                 "Homing failed: %s" % (HOMING_ERRORS.get(error, "unknown"),))
         return turns
     def home(self, kin, homing_state):
+        kin.clear_homing_state('xyz')
+        try:
+            self._home(kin, homing_state)
+        except:
+            kin.clear_homing_state('xyz')
+            if self.in_torque_mode:
+                self._stop()
+            raise
+    def _home(self, kin, homing_state):
         ffi_main, ffi_lib = chelper.get_ffi()
         toolhead, num = self.toolhead, len(self.drives)
         kin.stepper_enable.set_motors_enable([d.name for d in self.drives],
@@ -250,16 +289,16 @@ class HangprinterDrives:
                 "Homing with motor encoders needs 4 to 8 lines")
         homing = ffi_main.gc(homing, ffi_lib.winch_homing_free)
         start_time = toolhead.get_last_move_time()
-        try:
-            turns = self._search(ffi_lib, homing)
-        except self.printer.command_error:
-            self._stop()
-            raise
+        turns = self._search(ffi_lib, homing)
         pos = ffi_main.new('double[3]')
         expected_error = ffi_main.new('double[1]')
         extra_turns = ffi_main.new('double[]', num)
         ffi_lib.winch_homing_finish(homing, pos, expected_error, extra_turns)
-        self._hold([t + e for t, e in zip(turns, extra_turns)])
+        for drive, value, extra in zip(self.drives, turns, extra_turns):
+            self._hold_at(drive, value + extra)
+        # Drives that still answer have also seen the frames before that
+        self.read_encoders()
+        self.in_torque_mode = False
         duration = toolhead.get_last_move_time() - start_time
         self.printer.lookup_object('gcode').respond_info(
             "Found the nozzle at X%.1f Y%.1f Z%.1f after %.1f s,"
@@ -275,11 +314,19 @@ class HangprinterDrives:
         for drive, value in zip(self.drives, self.read_encoders()):
             drive.reference = value
     def _stop(self):
-        # Hold the motors where they are, if the drives still answer
         try:
-            self._hold(self.read_encoders())
-        except (OSError, self.printer.command_error):
-            logging.exception("Unable to stop the motors after homing")
+            self.read_encoders()
+        except self.printer.command_error:
+            logging.exception("Homing stops with old encoder readings")
+        self._hold_all()
+        self.in_torque_mode = False
+    def _hold_all(self):
+        # Hold every motor where its drive last said it was
+        for drive in self.drives:
+            try:
+                self._hold_at(drive, drive.turns)
+            except self.printer.command_error:
+                logging.exception("Unable to stop motor %s", drive.name)
 
 def load_config(config):
     return HangprinterDrives(config)

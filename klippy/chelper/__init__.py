@@ -223,7 +223,7 @@ defs_kin_winch = """
     void winch_homing_free(struct winch_homing *h);
     double winch_homing_tick_time(void);
     int winch_homing_tick(struct winch_homing *h, const double *turns
-        , double *torque);
+        , int passed, double *torque);
     int winch_homing_error(const struct winch_homing *h);
     void winch_homing_finish(struct winch_homing *h, double *pos
         , double *expected_error, double *extra_turns);

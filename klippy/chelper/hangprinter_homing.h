@@ -34,6 +34,7 @@
 #define HPH_MAX_LINES 8
 #define HPH_MAX_SAMPLES 14
 #define HPH_TICK_S 0.02f
+#define HPH_MAX_LATE 5                    /* the motors may pull this many ticks without being checked */
 
 enum hph_status { HPH_RUNNING, HPH_DONE, HPH_FAILED };
 
@@ -44,7 +45,8 @@ enum hph_error {
 	HPH_RUNAWAY,      /* a line moved further than any homing move asks for: is weight_N right? */
 	HPH_NOT_MOVING,   /* the nozzle does not follow, not even with raised forces */
 	HPH_NO_FIT,       /* the encoder readings do not fit this machine's anchors */
-	HPH_OBSTRUCTED    /* the nozzle hit something above the bed at the origin */
+	HPH_OBSTRUCTED,   /* the nozzle hit something above the bed at the origin */
+	HPH_TOO_LATE      /* the caller was held up for more than HPH_MAX_LATE ticks */
 };
 
 struct hph_config {
@@ -81,7 +83,7 @@ struct hph_state {
 	uint8_t laps, stuck;
 	float drag;                           /* learned: force per rotor mass and line speed, 1/s */
 	float limit;                          /* strongest pull so far allowed, N */
-	float start_turns[HPH_MAX_LINES], last_turns[HPH_MAX_LINES];
+	float start_turns[HPH_MAX_LINES], last_turns[HPH_MAX_LINES], seen_turns[HPH_MAX_LINES];
 	float start_length[HPH_MAX_LINES];    /* the unknowns, mm */
 	float vel[3], push[3], lift[3];
 	float last_force[HPH_MAX_LINES];
@@ -418,6 +420,7 @@ static bool hph_sample(struct hph_state *h, const float rel[])
 	h->num_samples++;
 	for (;;) {
 		if (!hph_fit(h, 8)) { return false; }
+		if (h->num_samples * (c->n - 3) <= c->n || h->fit_rms < HPH_MAX_RMS) { break; }
 		int worst = 0;
 		float sum = 0.0f;
 		for (int i = 0; i < h->num_samples; ++i) {
@@ -426,8 +429,7 @@ static bool hph_sample(struct hph_state *h, const float rel[])
 			if (h->sample_miss[i] > h->sample_miss[worst]) { worst = i; }
 		}
 		const float others = (sum - h->sample_miss[worst]) / (float)(h->num_samples - 1);
-		if (h->num_samples * (c->n - 3) <= c->n || h->fit_rms < HPH_MAX_RMS
-		    || h->sample_miss[worst] < 6.0f * others) { break; }
+		if (h->num_samples < 3 || h->sample_miss[worst] < 6.0f * others) { break; }
 		hph_forget(h, worst);
 	}
 	for (int i = 0; i < c->n; ++i) { want[i] = hph_length(h, i, rel[i], h->tension[i]); }
@@ -446,15 +448,35 @@ static bool hph_sure(const struct hph_state *h)
 	return h->num_samples * (h->cfg->n - 3) >= h->cfg->n + 2 && hph_expected_error(h) < HPH_MAX_ERROR;
 }
 
+/* False for infinity and NaN too */
+static bool hph_within(float v, float lo, float hi) { return v >= lo && v <= hi; }
+
+/* Are these numbers that a machine can have, with lines that hold the nozzle from all sides? */
+static bool hph_config_ok(const struct hph_config *c)
+{
+	const float small = 1.0e-6f, big = 1.0e6f, middle[3] = { 0.0f, 0.0f, 0.5f * c->reach };
+	float length[HPH_MAX_LINES], dir[HPH_MAX_LINES][3], m[6], out[3];
+	if (c->n < 4 || c->n > HPH_MAX_LINES || !hph_within(c->weight_N, small, big) || !hph_within(c->reach, 1.0f, big)
+	    || !hph_within(c->min_force, small, big) || !hph_within(c->max_force, c->min_force * 1.01f, big)) { return false; }
+	for (int i = 0; i < c->n; ++i) {
+		for (int j = 0; j < 3; ++j) { if (!hph_within(c->anchor[i][j], -big, big)) { return false; } }
+		if (!hph_within(c->origin_length[i], 1.0f, big) || !hph_within(c->mm_per_turn[i], small, big)
+		    || !hph_within(c->mm_per_turn2[i], -big, big) || !hph_within(c->stretch0[i], 0.0f, big)
+		    || !hph_within(c->stretch1[i], -small, big) || !hph_within(c->rotor_kg[i], small * small, big)
+		    || !hph_within(c->hold_force[i], 0.0f, big)) { return false; }
+	}
+	hph_geometry(c, middle, length, dir);
+	hph_normal((const float (*)[3])dir, ~0u, c->n, m);
+	for (int i = 0; i < c->n; ++i) { if (!hph_within(length[i], 1.0f, big)) { return false; } }
+	return hph_solve3(m, middle, out) && hph_norm(out) < 1.0e3f * hph_norm(middle);
+}
+
 static void hph_start(struct hph_state *h, const struct hph_config *c)
 {
 	memset(h, 0, sizeof(*h));
 	h->cfg = c;
 	h->limit = 4.0f * c->min_force + 2.0f * c->weight_N;
-	if (c->n < 4 || c->n > HPH_MAX_LINES || !(c->weight_N > 0.0f) || !(c->min_force > 0.0f)
-	    || !(c->max_force > c->min_force) || !(c->reach > 0.0f)) {
-		hph_fail(h, HPH_BAD_CONFIG);
-	}
+	if (!hph_config_ok(c)) { hph_fail(h, HPH_BAD_CONFIG); }
 }
 
 /* Wind in the slack. The forces balance around a point above the origin, so a mover that already
@@ -528,13 +550,11 @@ static enum hph_status hph_release(struct hph_state *h, const float rel[], const
 	return (enum hph_status)h->status;
 }
 
-/* One control step: call every HPH_TICK_S with how far each motor has turned (positive pays out
- * line, any zero point), then apply h->force[]. */
-static enum hph_status hph_tick(struct hph_state *h, const float turns[])
+/* One control step of HPH_TICK_S */
+static enum hph_status hph_step(struct hph_state *h, const float turns[])
 {
 	const struct hph_config *c = h->cfg;
 	const int n = c->n;
-	if (h->status != HPH_RUNNING) { return (enum hph_status)h->status; }
 	h->ticks++;
 	h->phase_ticks++;
 	if (!h->moving) { return hph_tighten(h, turns); }
@@ -655,6 +675,29 @@ static enum hph_status hph_tick(struct hph_state *h, const float turns[])
 	}
 	if ((float)h->phase_ticks > 15.0f / HPH_TICK_S) { return hph_fail(h, HPH_NOT_MOVING); }
 	return HPH_RUNNING;
+}
+
+/* Call this every HPH_TICK_S with how far each motor has turned (positive pays out line, any zero
+ * point), then apply h->force[]. `passed` is how many ticks ago the last call was, normally 1. Ticks
+ * that were missed are filled in, because the speeds would come out wrong otherwise. */
+static enum hph_status hph_tick(struct hph_state *h, const float turns[], uint32_t passed)
+{
+	const int n = h->cfg->n;
+	if (h->ticks == 0) { passed = 1; }
+	if (h->status == HPH_RUNNING && passed > HPH_MAX_LATE) { return hph_fail(h, HPH_TOO_LATE); }
+	for (uint32_t k = 1; k <= passed && h->status == HPH_RUNNING; ++k) {
+		float now[HPH_MAX_LINES];
+		for (int i = 0; i < n; ++i) {
+			now[i] = k == passed ? turns[i] : h->seen_turns[i] + (turns[i] - h->seen_turns[i]) * (float)k / (float)passed;
+		}
+		if (hph_step(h, now) != HPH_RUNNING) { break; }
+		/* Whatever went wrong before this point, it must not reach the motors */
+		for (int i = 0; i < n; ++i) {
+			if (!hph_within(h->force[i], 0.0f, h->cfg->max_force)) { return hph_fail(h, HPH_NO_FIT); }
+		}
+	}
+	if (h->status != HPH_FAILED) { memcpy(h->seen_turns, turns, (size_t)n * sizeof(float)); }
+	return (enum hph_status)h->status;
 }
 
 #endif /* HANGPRINTER_HOMING_H */
