@@ -1915,7 +1915,7 @@ loop of a few seconds while reading the motor encoders, lowers the nozzle onto
 the bed, moves to the origin with the usual line tension and references the
 encoders there. Without it, G28 declares that the nozzle is at the origin.
 
-Every winch needs an m569_address, whose first part is the drive's CAN node id.
+Every winch needs an m569_address, whose first part is the drive's CAN node id, up to 62.
 Motors are never told to pull a line harder than winch_max_force. They pull with
 winch_min_force or more, except while they take up slack, and down to 60% of it to
 make up for drag. The minimum must overcome the friction in the motors. While
@@ -1930,7 +1930,7 @@ before it can move. Switching off any winch motor requires homing again. If homi
 fails or Klipper shuts down meanwhile, Klipper tells all motors to stop pulling and
 to hold their positions. A drive that has lost its CAN connection cannot be told to
 stop pulling, so keep a switch for the motor power within reach. The CAN interface
-needs a transmit queue for at least 32 messages (txqueuelen).
+needs a transmit queue for at least 64 messages (txqueuelen).
 
 G28 always homes all axes, so this section does not work with [safe_z_home].
 

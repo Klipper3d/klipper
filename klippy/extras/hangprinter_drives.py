@@ -21,7 +21,7 @@ TORQUE_CONTROL, POSITION_CONTROL, PASSTHROUGH = 1, 3, 1
 REPLY_TIMEOUT = .010
 SEND_RETRY_TIME, SEND_RETRIES = .001, 10
 HOLD_TIME = .020
-MAX_SLIP = .25 # motor turns. More means that a motor does not hold its position
+MAX_SLIP = .05 # motor turns. More means that a motor does not hold its position
 LIFT_HEIGHT = 3.
 TRAVEL_SPEED = 100.
 
@@ -200,12 +200,12 @@ class HangprinterDrives:
                     "hangprinter_drives needs m569_address in section %s"
                     % (stepper.get_name(),))
             address = address['can_address']
-            # CANSimple has six bits for the address
-            if (not 0 <= address <= 63
+            # CANSimple has six bits for the address, and 63 means all drives
+            if (not 0 <= address <= 62
                 or address in [drive.address for drive in self.drives]):
                 raise self.printer.config_error(
                     "m569_address in section %s must be the CAN address of its"
-                    " own ODrive, up to 63" % (stepper.get_name(),))
+                    " own ODrive, up to 62" % (stepper.get_name(),))
             gearing = stepper_module.parse_gear_ratio(
                 self.config.getsection(stepper.get_name()), True)
             self.drives.append(Drive(stepper, address, gearing))
@@ -258,9 +258,14 @@ class HangprinterDrives:
         self.bus.send(drive.can_id(SET_INPUT_TORQUE),
                       struct.pack('<f', torque * drive.sign), pulls=True)
     def _hold_at(self, drive, turns):
-        self.bus.send(drive.can_id(SET_INPUT_POS),
-                      struct.pack('<fhh', turns * drive.sign, 0, 0))
-        self._set_mode(drive, POSITION_CONTROL)
+        # Say everything twice, because a message can get lost: a drive that
+        # misses its position jumps to an old one when the mode changes, and one
+        # that misses the mode goes on pulling
+        for i in range(2):
+            self.bus.send(drive.can_id(SET_INPUT_POS),
+                          struct.pack('<fhh', turns * drive.sign, 0, 0))
+        for i in range(2):
+            self._set_mode(drive, POSITION_CONTROL)
     def encoder_degrees(self):
         # How far each motor has turned since the last homing, by CAN address
         return {drive.address: (turns - drive.reference) * 360.
@@ -339,8 +344,9 @@ class HangprinterDrives:
         for drive, value in zip(self.drives, turns):
             drive.reference = value
     def _hand_over(self, hold):
-        # Back to position mode. A drive cannot be asked whether it listened, so
-        # tell it twice, and check in between that the motors stand still.
+        # Back to position mode. How to ask a drive for its mode depends on its
+        # firmware, so tell it twice, and check in between that the motors stand
+        # still.
         for drive, value in zip(self.drives, hold):
             self._hold_at(drive, value)
         if self.toolhead.mcu.is_fileoutput():
@@ -366,9 +372,8 @@ class HangprinterDrives:
         self._hold_all()
         self.in_torque_mode = False
     def _hold_all(self):
-        # Hold every motor where its drive last said it was. Twice, in case that
-        # a message gets lost.
-        for drive in self.drives * 2:
+        # Hold every motor where its drive last said it was
+        for drive in self.drives:
             try:
                 self._hold_at(drive, drive.turns)
             except Exception:
