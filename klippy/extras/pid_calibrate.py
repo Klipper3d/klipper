@@ -25,10 +25,15 @@ class PIDCalibrate:
         heater_name = gcmd.get('HEATER')
         target = gcmd.get_float('TARGET')
         write_file = gcmd.get_int('WRITE_FILE', 0)
+        algo = gcmd.get('ALGORITHM', 'classic-zn').strip().lower()
+        if algo not in PID_ALGORITHMS:
+            raise gcmd.error(
+                "Unknown ALGORITHM '%s' (valid: %s)"
+                % (algo, ', '.join(sorted(PID_ALGORITHMS.keys()))))
         pheaters = self.printer.lookup_object('heaters')
         heater = pheaters.lookup_heater(heater_name)
         self.printer.lookup_object('toolhead').get_last_move_time()
-        calibrate = ControlAutoTune(heater, target)
+        calibrate = ControlAutoTune(heater, target, algo)
         old_control = heater.set_control(calibrate)
         try:
             pheaters.set_temperature(heater, target, True)
@@ -42,11 +47,14 @@ class PIDCalibrate:
             raise gcmd.error("pid_calibrate interrupted")
         # Log and report results
         Kp, Ki, Kd = calibrate.calc_final_pid()
-        logging.info("Autotune: final: Kp=%f Ki=%f Kd=%f", Kp, Ki, Kd)
+        logging.info("Autotune (%s): final: Kp=%f Ki=%f Kd=%f",
+                     algo, Kp, Ki, Kd)
         gcmd.respond_info(
-            "PID parameters: pid_Kp=%.3f pid_Ki=%.3f pid_Kd=%.3f\n"
-            "The SAVE_CONFIG command will update the printer config file\n"
-            "with these parameters and restart the printer." % (Kp, Ki, Kd))
+            "PID parameters (%s): "
+            "pid_Kp=%.3f pid_Ki=%.3f pid_Kd=%.3f\n"
+            "The SAVE_CONFIG command will update the printer config "
+            "file\nwith these parameters and restart the printer." % (
+                algo, Kp, Ki, Kd))
         # Store results for SAVE_CONFIG
         cfgname = heater.get_name()
         configfile = self.printer.lookup_object('configfile')
@@ -57,11 +65,20 @@ class PIDCalibrate:
 
 TUNE_PID_DELTA = 2.5
 
+# (Kp factor, Ti factor, Td factor) relative to (Ku, Tu)
+PID_ALGORITHMS = {
+    'classic-zn': (0.6, 0.5, 0.125),        # Original 1942 Ziegler-Nichols
+    'tyreus-luyben': (0.31, 2.2, 1. / 6.3), # Conservative, low overshoot
+    'no-overshoot': (0.2, 0.5, 0.33),       # Pesen no-overshoot
+    'fast': (1.5, 0.4, 0.04),               # Fast response (high Kp, low Td)
+}
+
 class ControlAutoTune:
-    def __init__(self, heater, target):
+    def __init__(self, heater, target, algo='classic-zn'):
         self.heater = heater
         self.heater_max_power = heater.get_max_power()
         self.calibrate_temp = target
+        self.algo = algo
         # Heating control
         self.heating = False
         self.peak = 0.
@@ -124,14 +141,16 @@ class ControlAutoTune:
         power_amplitude = .5 * self.heater_max_power
         Ku = 4. * power_amplitude / (math.pi * amplitude)
         Tu = time_diff
-        # Use Ziegler-Nichols method to generate PID parameters
-        Ti = 0.5 * Tu
-        Td = 0.125 * Tu
-        Kp = 0.6 * Ku * heaters.PID_PARAM_BASE
+        # Generate PID parameters using selected tuning algorithm
+        kp_factor, ti_factor, td_factor = PID_ALGORITHMS[self.algo]
+        Ti = ti_factor * Tu
+        Td = td_factor * Tu
+        Kp = kp_factor * Ku * heaters.PID_PARAM_BASE
         Ki = Kp / Ti
         Kd = Kp * Td
-        logging.info("Autotune: raw=%f/%f Ku=%f Tu=%f  Kp=%f Ki=%f Kd=%f",
-                     temp_diff, self.heater_max_power, Ku, Tu, Kp, Ki, Kd)
+        logging.info("Autotune (%s): raw=%f/%f Ku=%f Tu=%f  Kp=%f Ki=%f Kd=%f",
+                     self.algo, temp_diff, self.heater_max_power, Ku, Tu,
+                     Kp, Ki, Kd)
         return Kp, Ki, Kd
     def calc_final_pid(self):
         cycle_times = [(self.peaks[pos][0] - self.peaks[pos-2][0], pos)
