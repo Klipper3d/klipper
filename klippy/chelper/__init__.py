@@ -370,7 +370,9 @@ def check_build_c_library():
         cmd = "%s %s" % (GCC_CMD, COMPILE_ARGS)
     # Invoke compiler
     logging.info("Building C code module %s", DEST_LIB)
-    tempdestlib = get_abs_files(srcdir, ["_temp_" + DEST_LIB])[0]
+    # Klipper processes that start together must not share a temporary file
+    tempdestlib = get_abs_files(srcdir, ["_temp_%d_%s"
+                                         % (os.getpid(), DEST_LIB)])[0]
     do_build_code(cmd % (tempdestlib, ' '.join(srcfiles)))
     # Rename from temporary file to final file name
     os.rename(tempdestlib, destlib)
