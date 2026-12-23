@@ -198,12 +198,24 @@ static void hph_distribute(const struct hph_config *c, const float dir[][3], con
 
 /* ---- finding the start lengths ---- */
 
+/* Motor turns from the origin to where line i has paid out `mm` more than at the origin: the root
+ * of a t + b t^2 = mm that becomes t = mm / a as b goes to 0, written so that nothing cancels when
+ * b t is small. A spool asked for more line than it holds (no real root) stops at its last turn,
+ * where a + 2 b t = 0. Only a wrong guess of the start lengths gets there. */
+static float hph_turns_from_origin(const struct hph_config *c, int i, float mm)
+{
+	const float a = c->mm_per_turn[i], b = c->mm_per_turn2[i], disc = a * a + 4.0f * b * mm;
+	if (disc < 0.0f) { return -0.5f * a / b; }
+	return 2.0f * mm / (a + sqrtf(disc));
+}
+
 /* Length of line i after the motor made `turns` turns since the start, stretch included. */
 static float hph_length(const struct hph_state *h, int i, float turns, float force)
 {
 	const struct hph_config *c = h->cfg;
 	const float start = h->start_length[i];
-	const float before = (start - c->origin_length[i]) / c->mm_per_turn[i];
+	/* Payout is a t + b t^2 in turns t from the origin. Expanded around the start, t = before + turns. */
+	const float before = hph_turns_from_origin(c, i, start - c->origin_length[i]);
 	const float rope = start + turns * (c->mm_per_turn[i] + c->mm_per_turn2[i] * (turns + 2.0f * before));
 	return rope + force * (c->stretch0[i] + c->stretch1[i] * rope);
 }
