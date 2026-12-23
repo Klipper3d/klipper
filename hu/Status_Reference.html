@@ -2448,10 +2448,13 @@
 </ul>
 <h2 id="homerseklet-erzekelok">hőmérséklet érzékelők<a class="headerlink" href="#homerseklet-erzekelok" title="Permanent link">&para;</a></h2>
 <p>A következő információk a következő dokumentumban találhatók</p>
-<p><a href="Config_Reference.html#bmp180bmp280bme280bmp388bme680-temperature-sensor">bme280 config_section_name</a>, <a href="Config_Reference.html#htu21d-sensor">htu21d config_section_name</a>, <a href="Config_Reference.html#sht3x-sensor">sht3x config_section_name</a>, <a href="Config_Reference.html#lm75-temperature-sensor">lm75 config_section_name</a>, <a href="Config_Reference.html#host-temperature-sensor">temperature_host config_section_name</a> and <a href="Config_Reference.html#combined-temperature-sensor">temperature_combined config_section_name</a> objects:</p>
+<p><a href="Config_Reference.html#bmp180bmp280bme280bmp388bme680-temperature-sensor">bme280 config_section_name</a>, <a href="Config_Reference.html#htu21d-sensor">htu21d config_section_name</a>, <a href="Config_Reference.html#sgp40-sensor">sgp40 config_section_name</a>, <a href="Config_Reference.html#sht3x-sensor">sht3x config_section_name</a>, <a href="Config_Reference.html#lm75-temperature-sensor">lm75 config_section_name</a>, <a href="Config_Reference.html#host-temperature-sensor">temperature_host config_section_name</a> and <a href="Config_Reference.html#combined-temperature-sensor">temperature_combined config_section_name</a> objects:</p>
 <ul>
-<li><code>temperature</code>: Az érzékelőtől utoljára kapott hőmérséklet.</li>
+<li><code>temperature</code>: The last read temperature from the sensor (on sgp40 sensors, this is the reference temperature used for compensation).</li>
 <li><code>páratartalom</code>, <code>légnyomás</code>, <code>gáz</code>: Az érzékelőből utoljára leolvasott értékek (csak a bme280, htu21d, sht3x és lm75 érzékelők esetében).</li>
+<li><code>humidity</code>: On sgp40 sensors, the reference or estimated humidity used for compensation.</li>
+<li><code>volatile_organic_compounds</code>: The last VOC index, a unitless value from 1 to 500 where 100 is the average of the last hours (0 during the 45 second warmup) (only on sgp40 sensors).</li>
+<li><code>raw_signal</code>: The last unprocessed sensor signal in ticks, used to calculate the VOC index. It is uncalibrated and differs between sensors (only on sgp40 sensors).</li>
 </ul>
 <h2 id="temperature_fan">temperature_fan<a class="headerlink" href="#temperature_fan" title="Permanent link">&para;</a></h2>
 <p>A következő információk a <a href="Config_Reference.html#temperature_fan">temperature_fan some_name</a> objektumokban érhetők el:</p>
