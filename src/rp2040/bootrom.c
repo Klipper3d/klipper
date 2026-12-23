@@ -67,6 +67,14 @@ flash_flush_cache(void)
   fn();
 }
 
+static void _ramfunc
+flash_range_program(uint32_t addr, const uint8_t *data, uint32_t count)
+{
+  void (*fn)(uint32_t, const uint8_t *, uint32_t) =
+    rom_func_lookup(ROM_TABLE_CODE('R', 'P'));
+  fn(addr, data, count);
+}
+
 
 /****************************************************************
  * Reboot to USB rom bootloader
@@ -171,4 +179,28 @@ bootrom_read_unique_id(uint8_t *out, uint32_t maxlen)
     irq_enable();
 
     memcpy(out, rxbuf+1+FLASH_RUID_DUMMY_BYTES, FLASH_RUID_DATA_BYTES);
+}
+
+
+/****************************************************************
+ * Flash programming
+ ****************************************************************/
+
+// Program previously erased flash. The offset and count must be a
+// multiple of 256 and the data must be in ram.
+void _ramfunc
+bootrom_flash_program(uint32_t offset, const uint8_t *data, uint32_t count)
+{
+    flash_enter_xip_prepare();
+    irq_disable();
+    barrier();
+    connect_internal_flash();
+    flash_exit_xip();
+
+    flash_range_program(offset, data, count);
+
+    flash_flush_cache();
+    flash_enter_xip_perform();
+    barrier();
+    irq_enable();
 }

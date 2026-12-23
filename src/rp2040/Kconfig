@@ -114,6 +114,19 @@ config RP2040_STAGE2_CLKDIV
     default 4 if RP2040_FLASH_GENERIC_03
     default 2
 
+config RP2040_CHIPID_FLASH_SECTOR
+    bool "Store chip id in reserved flash sector" if LOW_LEVEL_OPTIONS
+    depends on MACH_RP2040
+    default n
+    help
+        The rp2040 uses the unique id of the external flash chip as
+        its chip id. Some flash chips do not report a unique id,
+        which results in boards with the same canbus_uuid (or USB
+        serial number). If enabled, a random id is generated on first
+        boot and stored in the last 4KiB of the first 2MiB of flash.
+        Enabling this changes the id of existing boards, and a full
+        chip erase will generate a new id.
+
 
 ######################################################################
 # Communication inteface
