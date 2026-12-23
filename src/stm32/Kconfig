@@ -231,10 +231,6 @@ config FLASH_SIZE
     default 0x200000 if MACH_STM32H743 || MACH_STM32F765
     default 0x20000 if MACH_N32G45x
 
-config FLASH_BOOT_ADDRESS
-    hex
-    default 0x8000000
-
 config RAM_START
     hex
     default 0x20000000
@@ -335,6 +331,22 @@ config FLASH_APPLICATION_ADDRESS
     default 0x8010000 if STM32_FLASH_START_10000
     default 0x8020000 if STM32_FLASH_START_20000
     default 0x8020200 if STM32_FLASH_START_20200
+    default 0x8000000
+
+choice
+    prompt "Bootloader address" if LOW_LEVEL_OPTIONS && MACH_STM32F4
+    help
+        Address of the bootloader (eg, Katapult) vector table, used when
+        requesting a reboot into the bootloader. Must be lower than the
+        application address chosen in "Bootloader offset".
+    config STM32_FLASH_BOOT_0000
+        bool "0x8000000"
+    config STM32_FLASH_BOOT_8000
+        bool "0x8008000"
+endchoice
+config FLASH_BOOT_ADDRESS
+    hex
+    default 0x8008000 if STM32_FLASH_BOOT_8000
     default 0x8000000
 
 config ARMCM_RAM_VECTORTABLE
