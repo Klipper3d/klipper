@@ -323,7 +323,7 @@ class ADS1X1X_pin:
         self.chip = chip
         self.pcfg = pcfg
         mux = pcfg & ADS1X1X_REG_CONFIG['MULTIPLEXER_MASK']
-        self.min_sample = 0 if mux >= ADS1X1X_MUX['AIN0'] else -0x8000
+        self.single_ended = mux >= ADS1X1X_MUX['AIN0']
         self._last_state = (0., 0.)
         self.invalid_count = 0
 
@@ -342,7 +342,7 @@ class ADS1X1X_pin:
             # The sample is a signed 16 bit value (the low 4 bits are zero
             # on ADS101X), report negative single ended readings as 0
             sample -= (sample & 0x8000) << 1
-            sample = max(self.min_sample, sample)
+            sample = max(0, sample)
             target_value = sample / ADS111X_RESOLUTION
 
             # Thermistors expect a value between 0 and 1 to work. If we use a
