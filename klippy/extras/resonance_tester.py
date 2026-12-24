@@ -249,6 +249,10 @@ class ResonanceTestExecutor:
             toolhead.set_max_velocities(None, old_max_accel, None, None)
             toolhead.move([X + decel_X, Y + decel_Y, Z + decel_Z] + tpos[3:],
                           abs(last_v))
+        # The test moves the toolhead directly and stops away from where it
+        # started, so the g-code position must be updated to match
+        gcode_move = self.printer.lookup_object('gcode_move')
+        gcode_move.reset_last_position()
         # Restore the original acceleration values
         self.gcode.run_script_from_command(
             ("SET_VELOCITY_LIMIT VELOCITY=%.3f ACCEL=%.3f"
