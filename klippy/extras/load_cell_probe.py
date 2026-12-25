@@ -12,6 +12,7 @@ from . import hx71x
 from . import ads1220
 from . import cs1237
 from . import ads131m0x
+from . import ads122c04
 from . import probe, manual_probe, trigger_analog, load_cell
 
 np = None  # delay NumPy import until configuration time

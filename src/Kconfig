@@ -180,6 +180,10 @@ config WANT_LDC1612
     bool
     depends on WANT_I2C
     default y
+config WANT_ADS122C04
+    bool
+    depends on WANT_I2C
+    default y
 config WANT_SENSOR_ANGLE
     bool
     depends on WANT_SPI
@@ -276,6 +280,10 @@ comment "Other external sensor chips"
 config WANT_LDC1612
     bool "Support ldc1612 eddy current sensor"
     depends on WANT_I2C
+config WANT_ADS122C04
+    bool "Support ads122c04 adc sensor"
+    depends on WANT_I2C
+    default y
 config WANT_SENSOR_ANGLE
     bool "Support angle sensors"
     depends on WANT_SPI

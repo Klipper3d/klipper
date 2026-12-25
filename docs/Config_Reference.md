@@ -5451,6 +5451,71 @@ data_ready_pin:
 #   and 'analog_supply'. Default is 'internal'.
 ```
 
+#### ADS122C04
+The ADS122C04 is a 24-bit, four-channel sigma-delta ADC with an integrated PGA
+and internal reference. It connects over I2C and is suited for load cell and
+Wheatstone bridge applications.
+```
+[load_cell]
+sensor_type: ads122c04
+#   The sensor type. Must be 'ads122c04' for the ADS122C04 chip.
+i2c_bus:
+#   The I2C bus to use. Required.
+#addr:
+#   The I2C address. Valid values are: 0, 1, 2, 3. Defaults to 0, giving the
+#   address 0x40.
+cs_pin:
+#   Pin connected to the chip select line. Required.
+sclk_pin:
+#   Pin connected to the serial clock line (for SPI-compatible mode). Not used
+#   when using I2C but may be required for some configurations.
+drdy_pin: !drdy
+#   Pin connected to the data ready pin. This enables low-latency sampling by
+#   waiting on the hardware interrupt rather than polling I2C registers.
+gain: 128
+#   The gain setting for the onboard programmable gain amplifier (PGA). Valid
+#   values are: 1, 2, 4, 8, 16, 32, 64, 128. Default is 128.
+speed: 330
+#   Output data rate in samples per second. Valid values are: 10, 20, 40, 80,
+#   160, 320, 640. Default is 330 (which is rounded up to the nearest supported
+#   speed, 320 sps; Klipper adjusts if you request a higher value).
+mux: AIN0_AIN1
+#   Input multiplexer configuration, select a pair of pins to use. The first pin
+#   is the positive, AINP, and the second pin is the negative, AINN. Valid
+#   values are: 'AIN0_AIN1', 'AIN0_AIN2', 'AIN0_AIN3', 'AIN1_AIN2', 'AIN1_AIN3',
+#   'AIN2_AIN3'. Default is AIN0_AIN1.
+vref: internal
+#   The selected voltage reference. Valid values are: 'internal', 'REF0', 'REF1',
+#   and 'analog_supply'. Default is 'internal'.
+pga_bypass: False
+#   If True, bypasses the PGA completely and uses AVDD/AVSS as input range.
+#   Disabling the PGA increases the input voltage range but reduces resolution.
+idac_current: none
+#   Internal IDAC current source value. Options are: none, 10, 50, 100, 250, 500,
+#   1000, or 1500 (µA). Set to 'none' when not using IDAC outputs for bridge
+#   excitation. Useful for burnout detection or external bridge drive.
+idac_1_pin: none
+#   Pin where IDAC1 output is routed. Valid options: 'none', 'AIN0', 'AIN1',
+#   'AIN2', 'AIN3', 'REFN', 'REFP'. Routes configured current to this pin.
+idac_2_pin: none
+#   Pin where IDAC2 output is routed. Same valid options as idac_1_pin.
+burnout_current_sources: False
+#   If True, activates burnout current sources for detecting open-wire faults
+#   in Wheatstone bridge connections. Logs LEFT/RIGHT sensor states in ACCEPT.
+#filter:
+#   Digital filter settings. See datasheet for available configurations.
+#   Not explicitly set here — defaults based on speed/gain settings.
+
+##### Temperature sensor
+
+temperature_sensor:
+#   When present, enables periodic temperature readings from the internal sensor.
+#   Reads CONFIG1 and extracts bit 0 to determine if temperature conversion is
+#   complete, then reads the result from the data register and converts it to
+#   degrees Celsius (raw * 0.03125°C, handling sign via two's complement).
+
+```
+
 #### ADS131M0x
 The ADS131M0x is a family of fast, 24-bit, delta-sigma ADCs. Two sensors
 are supported from this family: ADS131M02 with two simultaneously-sampling
