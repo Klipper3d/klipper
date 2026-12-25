@@ -5485,15 +5485,15 @@ mux: AIN0_AIN1
 #   values are: 'AIN0_AIN1', 'AIN0_AIN2', 'AIN0_AIN3', 'AIN1_AIN2', 'AIN1_AIN3',
 #   'AIN2_AIN3'. Default is AIN0_AIN1.
 vref: internal
-#   The selected voltage reference. Valid values are: 'internal', 'REF0', 'REF1',
-#   and 'analog_supply'. Default is 'internal'.
+#   The selected voltage reference. Valid values are: 'internal', 'REF0',
+#   'REF1', and 'analog_supply'. Default is 'internal'.
 pga_bypass: False
 #   If True, bypasses the PGA completely and uses AVDD/AVSS as input range.
 #   Disabling the PGA increases the input voltage range but reduces resolution.
 idac_current: none
-#   Internal IDAC current source value. Options are: none, 10, 50, 100, 250, 500,
-#   1000, or 1500 (µA). Set to 'none' when not using IDAC outputs for bridge
-#   excitation. Useful for burnout detection or external bridge drive.
+#   Internal IDAC current source value (µA). Options are: none, 10, 50, 100,
+#   250, 500, 1000, or 1500. Set to 'none' when not using IDAC outputs for
+#   bridge excitation. Useful for burnout detection or external bridge drive.
 idac_1_pin: none
 #   Pin where IDAC1 output is routed. Valid options: 'none', 'AIN0', 'AIN1',
 #   'AIN2', 'AIN3', 'REFN', 'REFP'. Routes configured current to this pin.

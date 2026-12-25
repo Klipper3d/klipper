@@ -187,7 +187,8 @@ class ADS122C04:
             "config_ads122c04 oid=%d i2c_oid=%d data_ready_pin=%s"
             " single_shot=%d drdy_mode=%d"
             % (self.oid, self.i2c.get_oid(),
-               str(self.data_ready_pin) if self.data_ready_pin is not None else "none",
+               str(self.data_ready_pin) if self.data_ready_pin
+               else "none",
                int(not self.conversion_mode),
                self.drdy_sync_mode))
         mcu.add_config_cmd("query_ads122c04 oid=%d rest_ticks=0"
