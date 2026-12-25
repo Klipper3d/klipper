@@ -5413,7 +5413,7 @@ sensor_type: ads122c04
 #   above parameters.
 #i2c_speed: 100000
 #   The I2C bus speed. The default is 100000.
-#drdy_sync: register
+#drdy_sync: gpio
 #   Selects how the driver waits for a new conversion result.
 #     gpio     - Wait on the external nDRDY GPIO pin. Lowest latency;
 #                requires wiring DRDY pin from breakout board to MCU GPIO.
@@ -5421,7 +5421,7 @@ sensor_type: ads122c04
 #                only) over I2C. No wire needed but adds I2C latency per
 #                sample. Sufficient for z-offset probing; recommend gpio mode
 #                for continuous sampling like auto-PA.
-#   The default is 'register'.
+#   The default is 'gpio'.
 data_ready_pin:
 #   Pin connected to the ADS122C04 data ready (DRDY) line. Required only when
 #   drdy_sync is set to 'gpio' (see above). When drdy_sync is 'register', the
