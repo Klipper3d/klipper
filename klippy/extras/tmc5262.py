@@ -476,30 +476,30 @@ class TMC5262CurrentHelper:
 
 
 ######################################################################
-# TMC5262 printer object
+# TMC5262 helpers
 ######################################################################
 
-class TMC5262:
-    def __init__(self, config):
-        self.printer = config.get_printer()
-        self.name = config.get_name().split()[-1]
-        self.fields = tmc.FieldHelper(Fields, SignedFields, FieldFormatters)
-        self.mcu_tmc = tmc2130.MCU_TMC_SPI(config, Registers, self.fields,
-                                           TMC_FREQUENCY)
-        current_helper = TMC5262CurrentHelper(config, self.mcu_tmc)
-        cmdhelper = tmc.TMCCommandHelper(
-            config, self.mcu_tmc, current_helper,
+class TMC5262VirtualPinHelper(tmc.TMCVirtualPinHelper):
+    diag0_field = 'do0_stall'
+    diag1_field = 'do1_stall'
+    # Stall output requires TSTEP <= TCOOLTHRS. Exclude the standstill
+    # value of 0xfffff (TMC5262 datasheet, pages 153 and 155).
+    homing_tcoolthrs = 0xffffe
+
+class TMC5262CommandHelper(tmc.TMCCommandHelper):
+    def __init__(self, config, mcu_tmc):
+        self.driver_name = config.get_name().split()[0].upper()
+        TMC5262VirtualPinHelper(config, mcu_tmc)
+        current_helper = TMC5262CurrentHelper(config, mcu_tmc)
+        tmc.TMCCommandHelper.__init__(
+            self, config, mcu_tmc, current_helper,
             temp_from_adc=_adc_to_celsius, init_callback=self._handle_pll_init)
-        cmdhelper.setup_register_dump(ReadRegisters)
-        self.get_phase_offset = cmdhelper.get_phase_offset
-        self.clear_mcu_phase_offset = cmdhelper.clear_mcu_phase_offset
-        self.get_status = cmdhelper.get_status
 
         tmc.TMCWaveTableHelper(config, self.mcu_tmc)
         self.fields.set_config_field(config, "offset_sin90", 0)
         self.fields.set_field("en_pwm_mode", 0)
         self.fields.set_field("tpwmthrs", 0)
-        self.fields.set_field("tcoolthrs", 0)
+        tmc.TMCVcoolthrsHelper(config, mcu_tmc)
         self.fields.set_field("thigh", 0)
         self.fields.registers["DO_CONF"] = 0
         self.fields.registers["DO_SCOPE_CONF"] = 0
@@ -509,7 +509,6 @@ class TMC5262:
         self.fields.set_field("clk_sys_sel", 1)
         self.fields.set_field("clk_fsm_ena", 1)
 
-        self.fields.set_field("step_dir", True)
         set_config_field(config, "multistep_filt", True)
 
         set_config_field(config, "toff", 3)
@@ -521,7 +520,7 @@ class TMC5262:
         set_config_field(config, "tbl", 2)
         set_config_field(config, "tpfd", 4)
 
-        self.fields.registers["COOLCONF"] = 0
+        set_config_field(config, "sgt", 0)
 
         set_config_field(config, "iholddelay", 7)
         set_config_field(config, "irundelay", 4)
@@ -530,13 +529,12 @@ class TMC5262:
         set_config_field(config, "slope_control", 3)
 
         # Write the chopper configuration last.
-        for register in ("CHOPCONF",):
-            value = self.fields.registers.pop(register)
-            self.fields.registers[register] = value
+        value = self.fields.registers.pop("CHOPCONF")
+        self.fields.registers["CHOPCONF"] = value
 
     def _handle_pll_init(self):
         # Check on every initialization, including re-enable after power loss.
-        fields = tmc.FieldHelper({"PLL": Fields["PLL"]})
+        fields = tmc.FieldHelper({"PLL": self.fields.all_fields["PLL"]})
         desired = {"commit": 0, "ext_not_int": 0, "clk_sys_sel": 1,
                    "clk_fsm_ena": 1, "clock_divider": 15,
                    "clk_1m0_tmo": 0, "clk_loss": 0, "clk_is_stuck": 0}
@@ -548,7 +546,8 @@ class TMC5262:
         # PLL COMMIT resets the driver control logic, including MSCNT.
         # Clear the offset before a register access can fail after that reset.
         self.clear_mcu_phase_offset()
-        # Disable the FSM before retrying configuration (datasheet p.106).
+        # Disable the FSM before retrying configuration (TMC5262 p.106,
+        # TMC2262 p.96).
         self.mcu_tmc.set_register("PLL", fields.set_field("clk_fsm_ena", 0))
         fields.set_field("clk_fsm_ena", 1)
         self.mcu_tmc.set_register("PLL", fields.set_field("commit", 1))
@@ -560,7 +559,8 @@ class TMC5262:
                 break
             if reactor.monotonic() >= deadline:
                 raise self.printer.command_error(
-                    "TMC5262 %s PLL commit timed out" % (self.name,))
+                    "%s %s PLL commit timed out"
+                    % (self.driver_name, self.name))
             reactor.pause(reactor.monotonic() + .001)
         fields.set_field("commit", 0)
         fields.set_field("clk_loss", 1)
@@ -570,9 +570,29 @@ class TMC5262:
         if any(fields.get_field(f, pll)
                for f in ("clk_1m0_tmo", "clk_loss", "clk_is_stuck")):
             raise self.printer.command_error(
-                "TMC5262 %s PLL fault after initialization: %s"
-                % (self.name, fields.pretty_format("PLL", pll)))
+                "%s %s PLL fault after initialization: %s"
+                % (self.driver_name, self.name,
+                   fields.pretty_format("PLL", pll)))
 
+
+######################################################################
+# TMC5262 printer object
+######################################################################
+
+class TMC5262:
+    def __init__(self, config):
+        # Setup mcu communication
+        self.fields = tmc.FieldHelper(Fields, SignedFields, FieldFormatters)
+        self.mcu_tmc = tmc2130.MCU_TMC_SPI(config, Registers, self.fields,
+                                           TMC_FREQUENCY)
+        # Register commands
+        cmdhelper = TMC5262CommandHelper(config, self.mcu_tmc)
+        cmdhelper.setup_register_dump(ReadRegisters)
+        self.get_phase_offset = cmdhelper.get_phase_offset
+        self.clear_mcu_phase_offset = cmdhelper.clear_mcu_phase_offset
+        self.get_status = cmdhelper.get_status
+        # Select external STEP/DIR inputs on the TMC5262.
+        self.fields.set_field("step_dir", True)
 
 def load_config_prefix(config):
     return TMC5262(config)
