@@ -479,6 +479,13 @@ class TMC5262CurrentHelper:
 # TMC5262 printer object
 ######################################################################
 
+class TMC5262VirtualPinHelper(tmc.TMCVirtualPinHelper):
+    diag0_field = 'do0_stall'
+    diag1_field = 'do1_stall'
+    # Stall output requires TSTEP <= TCOOLTHRS. Exclude the standstill
+    # value of 0xfffff (TMC5262 datasheet, pages 153 and 155).
+    homing_tcoolthrs = 0xffffe
+
 class TMC5262:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -486,6 +493,7 @@ class TMC5262:
         self.fields = tmc.FieldHelper(Fields, SignedFields, FieldFormatters)
         self.mcu_tmc = tmc2130.MCU_TMC_SPI(config, Registers, self.fields,
                                            TMC_FREQUENCY)
+        TMC5262VirtualPinHelper(config, self.mcu_tmc)
         current_helper = TMC5262CurrentHelper(config, self.mcu_tmc)
         cmdhelper = tmc.TMCCommandHelper(
             config, self.mcu_tmc, current_helper,
@@ -499,7 +507,7 @@ class TMC5262:
         self.fields.set_config_field(config, "offset_sin90", 0)
         self.fields.set_field("en_pwm_mode", 0)
         self.fields.set_field("tpwmthrs", 0)
-        self.fields.set_field("tcoolthrs", 0)
+        tmc.TMCVcoolthrsHelper(config, self.mcu_tmc)
         self.fields.set_field("thigh", 0)
         self.fields.registers["DO_CONF"] = 0
         self.fields.registers["DO_SCOPE_CONF"] = 0
@@ -521,7 +529,7 @@ class TMC5262:
         set_config_field(config, "tbl", 2)
         set_config_field(config, "tpfd", 4)
 
-        self.fields.registers["COOLCONF"] = 0
+        set_config_field(config, "sgt", 0)
 
         set_config_field(config, "iholddelay", 7)
         set_config_field(config, "irundelay", 4)

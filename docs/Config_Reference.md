@@ -4432,7 +4432,9 @@ Configure a TMC5262 stepper motor driver via SPI. Define a section with a
 "tmc5262" prefix followed by the name of the corresponding stepper
 (for example, "[tmc5262 stepper_x]").
 
-This implementation supports SpreadCycle with a physical endstop.
+This implementation uses SpreadCycle with external STEP/DIR inputs.
+It supports physical endstops and
+[sensorless homing](TMC_Drivers.md#sensorless-homing).
 
 ```
 [tmc5262 stepper_x]
@@ -4464,6 +4466,10 @@ run_current:
 #   Obtain this value from the driver board documentation or schematic.
 #   The default is 12000. The driver uses integrated current sensing,
 #   not an external sense resistor.
+#coolstep_threshold:
+#   Minimum velocity (in mm/s) for the StallGuard2 output. If set,
+#   choose a threshold below the homing speed. By default sensorless
+#   homing uses the lowest threshold that excludes standstill.
 #driver_MSLUT0: 2863314260
 #driver_MSLUT1: 1251300522
 #driver_MSLUT2: 608774441
@@ -4499,6 +4505,17 @@ run_current:
 #   Set the corresponding register field during driver configuration.
 #   See the TMC5262 datasheet for field definitions. The defaults are
 #   shown above.
+#driver_SGT: 0
+#   StallGuard2 threshold, from -64 (most sensitive) to 63 (least
+#   sensitive). Tune this setting for the motor and homing speed.
+#diag0_pin:
+#diag1_pin:
+#   The micro-controller pin connected to DO0 (diag0_pin) or DO1
+#   (diag1_pin). Specify only one. The output is active low and
+#   requires an external pull-up resistor. To use sensorless homing,
+#   set endstop_pin to "tmc5262_stepper_x:virtual_endstop" and
+#   homing_retract_dist to 0 in the corresponding stepper section.
+#   The default is to not enable sensorless homing.
 ```
 
 
