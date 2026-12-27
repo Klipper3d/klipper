@@ -272,10 +272,10 @@ CAN_IRQHandler(void)
 }
 
 static inline const uint32_t
-make_btr(uint32_t sjw,       // Sync jump width, ... hmm
-         uint32_t time_seg1, // time segment before sample point, 1 .. 16
-         uint32_t time_seg2, // time segment after sample point, 1 .. 8
-         uint32_t brp)       // Baud rate prescaler, 1 .. 1024
+make_btr(uint32_t sjw,       // Sync jump width, 1 .. 128
+         uint32_t time_seg1, // time segment before sample point, 1 .. 256
+         uint32_t time_seg2, // time segment after sample point, 1 .. 128
+         uint32_t brp)       // Baud rate prescaler, 1 .. 512
 {
     return (((uint32_t)(sjw-1)) << FDCAN_NBTP_NSJW_Pos
             | ((uint32_t)(time_seg1-1)) << FDCAN_NBTP_NTSEG1_Pos
@@ -301,18 +301,18 @@ compute_btr(uint32_t pclock, uint32_t bitrate)
 
     uint32_t bit_clocks = pclock / bitrate; // clock ticks per bit
 
-    uint32_t sjw = 2;
     uint32_t qs;
     // Find number of time quantas that gives us the exact wanted bit time
-    for (qs = 18; qs > 9; qs--) {
-        // check that bit_clocks / quantas is an integer
-        uint32_t brp_rem = bit_clocks % qs;
-        if (brp_rem == 0)
+    for (qs = 25; qs > 8; qs--) {
+        if (bit_clocks % qs == 0 && bit_clocks / qs <= 512)
             break;
     }
     uint32_t brp       = bit_clocks / qs;
-    uint32_t time_seg2 = qs / 8; // sample at ~87.5%
+    uint32_t time_seg2 = (qs + 7) / 8; // sample at <= 87.5%
+    if (time_seg2 < 2)
+        time_seg2 = 2;
     uint32_t time_seg1 = qs - (1 + time_seg2);
+    uint32_t sjw       = 2;
 
     return make_btr(sjw, time_seg1, time_seg2, brp);
 }
