@@ -322,6 +322,8 @@ class ADS1X1X_pin:
         self.mcu = chip.mcu
         self.chip = chip
         self.pcfg = pcfg
+        mux = pcfg & ADS1X1X_REG_CONFIG['MULTIPLEXER_MASK']
+        self.single_ended = mux >= ADS1X1X_MUX['AIN0']
         self._last_state = (0., 0.)
         self.invalid_count = 0
 
@@ -337,13 +339,12 @@ class ADS1X1X_pin:
     def _process_sample(self, eventtime):
         sample = self.chip.sample(self)
         if sample is not None:
-            # The sample is encoded in the top 12 or full 16 bits
-            # Value's meaning is defined by ADS1X1X_REG_CONFIG['PGA_MASK']
-            if isADS101X(self.chip.chip):
-                sample >>= 4
-                target_value = sample / ADS101X_RESOLUTION
-            else:
-                target_value = sample / ADS111X_RESOLUTION
+            # The sample is a signed 16 bit value (the low 4 bits are zero
+            # on ADS101X), report negative single ended readings as 0
+            sample -= (sample & 0x8000) << 1
+            if self.single_ended:
+                sample = max(0, sample)
+            target_value = sample / ADS111X_RESOLUTION
 
             # Thermistors expect a value between 0 and 1 to work. If we use a
             # PGA with 4.096V but supply only 3.3V, the reference voltage for
