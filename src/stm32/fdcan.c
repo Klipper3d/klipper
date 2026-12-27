@@ -176,11 +176,16 @@ canhw_set_filter(uint32_t id)
 
 #if CONFIG_MACH_STM32G0 || CONFIG_MACH_STM32G4
     SOC_CAN->RXGFC = ((id ? 3 : 1) << FDCAN_RXGFC_LSS_Pos
-                      | 0x02 << FDCAN_RXGFC_ANFS_Pos);
+                      | 0x02 << FDCAN_RXGFC_ANFS_Pos
+                      | 0x02 << FDCAN_RXGFC_ANFE_Pos
+                      | FDCAN_RXGFC_RRFS | FDCAN_RXGFC_RRFE);
 #elif CONFIG_MACH_STM32H7
     uint32_t flssa = (uint32_t)MSG_RAM.FLS - SRAMCAN_BASE;
     SOC_CAN->SIDFC = flssa | ((id ? 3 : 1) << FDCAN_SIDFC_LSS_Pos);
-    SOC_CAN->GFC = 0x02 << FDCAN_GFC_ANFS_Pos;
+    SOC_CAN->XIDFC = 0;
+    SOC_CAN->GFC = (0x02 << FDCAN_GFC_ANFS_Pos
+                    | 0x02 << FDCAN_GFC_ANFE_Pos
+                    | FDCAN_GFC_RRFS | FDCAN_GFC_RRFE);
 #endif
 
     /* Leave the initialisation mode for the filter */
@@ -230,8 +235,8 @@ CAN_IRQHandler(void)
     if (ir & FDCAN_IE_RF0NE) {
         SOC_CAN->IR = FDCAN_IE_RF0NE;
 
-        uint32_t rxf0s = SOC_CAN->RXF0S;
-        if (rxf0s & FDCAN_RXF0S_F0FL) {
+        uint32_t rxf0s;
+        while ((rxf0s = SOC_CAN->RXF0S) & FDCAN_RXF0S_F0FL) {
             // Read and ack data packet
             uint32_t idx = (rxf0s & FDCAN_RXF0S_F0GI) >> FDCAN_RXF0S_F0GI_Pos;
             struct fdcan_fifo *rxf0 = &MSG_RAM.RXF0[idx];
