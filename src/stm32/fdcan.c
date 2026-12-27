@@ -161,6 +161,7 @@ canhw_set_filter(uint32_t id)
 {
     if (!CONFIG_CANBUS_FILTER)
         return;
+    irqstatus_t flag = irq_save();
     /* Request initialisation */
     SOC_CAN->CCCR |= FDCAN_CCCR_INIT;
     /* Wait the acknowledge */
@@ -187,6 +188,7 @@ canhw_set_filter(uint32_t id)
     barrier();
     SOC_CAN->CCCR &= ~FDCAN_CCCR_CCE;
     SOC_CAN->CCCR &= ~FDCAN_CCCR_INIT;
+    irq_restore(flag);
 }
 
 static struct {
@@ -257,10 +259,10 @@ CAN_IRQHandler(void)
         SOC_CAN->IR = FDCAN_IE_TC;
         canbus_notify_tx();
     }
-    if (ir & (FDCAN_IR_PED | FDCAN_IR_PEA)) {
+    if (ir & (FDCAN_IR_PED | FDCAN_IR_PEA | FDCAN_IR_BO)) {
         // Bus error
         uint32_t psr = SOC_CAN->PSR;
-        SOC_CAN->IR = FDCAN_IR_PED | FDCAN_IR_PEA;
+        SOC_CAN->IR = ir & (FDCAN_IR_PED | FDCAN_IR_PEA | FDCAN_IR_BO);
         uint32_t lec = psr & FDCAN_PSR_LEC_Msk;
         if (lec && lec != 7) {
             if (lec >= 3 && lec <= 5)
@@ -268,6 +270,8 @@ CAN_IRQHandler(void)
             else
                 CAN_Errors.rx_error += 1;
         }
+        if ((ir & FDCAN_IR_BO) && (psr & FDCAN_PSR_BO))
+            SOC_CAN->CCCR &= ~FDCAN_CCCR_INIT;
     }
 }
 
@@ -369,6 +373,7 @@ can_init(void)
     /*##-3- Configure Interrupts #################################*/
     armcm_enable_irq(CAN_IRQHandler, CAN_IT0_IRQn, 1);
     SOC_CAN->ILE = FDCAN_ILE_EINT0;
-    SOC_CAN->IE = FDCAN_IE_RF0NE | FDCAN_IE_TC | FDCAN_IE_PEDE | FDCAN_IE_PEAE;
+    SOC_CAN->IE = (FDCAN_IE_RF0NE | FDCAN_IE_TC
+                   | FDCAN_IE_PEDE | FDCAN_IE_PEAE | FDCAN_IE_BOE);
 }
 DECL_INIT(can_init);
