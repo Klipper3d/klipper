@@ -6,7 +6,6 @@
 import logging
 from . import bus
 
-REPORT_TIME = .8
 BME280_CHIP_ADDR = 0x76
 
 BME280_REGS = {
@@ -134,6 +133,7 @@ class BME280:
         self.i2c = bus.MCU_I2C_from_config(
             config, default_addr=BME280_CHIP_ADDR, default_speed=100000)
         self.mcu = self.i2c.get_mcu()
+        self.report_time = config.getfloat('bme280_report_time', .8, minval=.8)
         self.iir_filter = config.getint('bme280_iir_filter', 1)
         self.os_temp = config.getint('bme280_oversample_temp', 2)
         self.os_hum = config.getint('bme280_oversample_hum', 2)
@@ -161,7 +161,12 @@ class BME280:
 
     def handle_connect(self):
         self._init_bmxx80()
-        self.reactor.update_timer(self.sample_timer, self.reactor.NOW)
+        if self.max_sample_time is not None:
+            self.reactor.update_timer(
+                self.sample_timer,
+                self.reactor.monotonic() + self.max_sample_time)
+        else:
+            self.reactor.update_timer(self.sample_timer, self.reactor.NOW)
 
     def setup_minmax(self, min_temp, max_temp):
         self.min_temp = min_temp
@@ -171,7 +176,7 @@ class BME280:
         self._callback = cb
 
     def get_report_time_delta(self):
-        return REPORT_TIME
+        return self.report_time
 
     def _init_bmxx80(self):
         def read_calibration_data_bmp280(calib_data_1):
@@ -354,7 +359,7 @@ class BME280:
             self.dig = read_calibration_data_bmp388(cal_1)
 
         if self.chip_type in ('BME280', 'BMP280'):
-            max_standby_time = REPORT_TIME - self.max_sample_time
+            max_standby_time = self.report_time - self.max_sample_time
             # 0.5 ms
             t_sb = 0
             if self.chip_type == 'BME280':
@@ -435,7 +440,7 @@ class BME280:
                 % (self.temp, self.min_temp, self.max_temp))
         measured_time = self.reactor.monotonic()
         self._callback(self.mcu.estimated_print_time(measured_time), self.temp)
-        return measured_time + REPORT_TIME
+        return measured_time + self.report_time
 
     def _sample_bmp388(self, eventtime):
         status = self.read_register("STATUS", 1)
@@ -452,7 +457,7 @@ class BME280:
 
         measured_time = self.reactor.monotonic()
         self._callback(self.mcu.estimated_print_time(measured_time), self.temp)
-        return measured_time + REPORT_TIME
+        return measured_time + self.report_time
 
     def _sample_bmp388_temp(self):
         xlsb = self.read_register("TEMP_XLSB", 1)
@@ -535,7 +540,7 @@ class BME280:
 
             # Nothing in progress and no new data
             if not status & EAS_NEW_DATA:
-                return self.reactor.monotonic() + REPORT_TIME
+                return self.reactor.monotonic() + self.report_time
             data = self.read_register('PRESSURE_MSB', 8)
             gas_data = [0, 0]
             if run_gas:
@@ -574,7 +579,7 @@ class BME280:
                 % (self.temp, self.min_temp, self.max_temp))
         measured_time = self.reactor.monotonic()
         self._callback(self.mcu.estimated_print_time(measured_time), self.temp)
-        return measured_time + REPORT_TIME
+        return measured_time + self.report_time
 
     def _sample_bmp180(self, eventtime):
         meas = self.chip_registers['CRV_TEMP']
@@ -610,7 +615,7 @@ class BME280:
                 % (self.temp, self.min_temp, self.max_temp))
         measured_time = self.reactor.monotonic()
         self._callback(self.mcu.estimated_print_time(measured_time), self.temp)
-        return measured_time + REPORT_TIME
+        return measured_time + self.report_time
 
 
     def _compensate_temp(self, raw_temp):
