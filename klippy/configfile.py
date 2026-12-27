@@ -308,10 +308,21 @@ class ConfigAutoSave:
     def get_status(self, eventtime):
         return {'save_config_pending': self.save_config_pending,
                 'save_config_pending_items': self.status_save_pending}
+    def _check_autosave_text(self, text, allow_newline=False):
+        # Reject text that could break out of the "#*# " autosave block
+        for c in text:
+            if c == '\n' and allow_newline:
+                continue
+            if ord(c) < 32 or ord(c) == 127:
+                raise self.printer.command_error(
+                    "Invalid character in SAVE_CONFIG data")
     def set(self, section, option, value):
+        svalue = str(value)
+        self._check_autosave_text(section)
+        self._check_autosave_text(option)
+        self._check_autosave_text(svalue, allow_newline=True)
         if not self.fileconfig.has_section(section):
             self.fileconfig.add_section(section)
-        svalue = str(value)
         self.fileconfig.set(section, option, svalue)
         pending = dict(self.status_save_pending)
         if not section in pending or pending[section] is None:
