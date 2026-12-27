@@ -27,6 +27,7 @@ class EncoderSensor:
         self.estimated_print_time = None
         # Initialise internal state
         self.filament_runout_pos = None
+        self.runout_check_after = 0.
         # Register commands and event handlers
         self.printer.register_event_handler('klippy:ready',
                 self._handle_ready)
@@ -36,6 +37,15 @@ class EncoderSensor:
                 self._handle_not_printing)
         self.printer.register_event_handler('idle_timeout:idle',
                 self._handle_not_printing)
+        gcode = self.printer.lookup_object('gcode')
+        gcode.register_mux_command(
+            "FILAMENT_MOTION_SENSOR_RESET", "SENSOR", self.runout_helper.name,
+            self.cmd_FILAMENT_MOTION_SENSOR_RESET,
+            desc=self.cmd_FILAMENT_MOTION_SENSOR_RESET_help)
+        gcode.register_mux_command(
+            "FILAMENT_MOTION_SENSOR_DELAY", "SENSOR", self.runout_helper.name,
+            self.cmd_FILAMENT_MOTION_SENSOR_DELAY,
+            desc=self.cmd_FILAMENT_MOTION_SENSOR_DELAY_help)
     def _update_filament_runout_pos(self, eventtime=None):
         if eventtime is None:
             eventtime = self.reactor.monotonic()
@@ -61,6 +71,8 @@ class EncoderSensor:
         print_time = self.estimated_print_time(eventtime)
         return self.extruder.find_past_position(print_time)
     def _extruder_pos_update_event(self, eventtime):
+        if eventtime < self.runout_check_after:
+            return eventtime + CHECK_RUNOUT_TIMEOUT
         extruder_pos = self._get_extruder_pos(eventtime)
         # Check for filament runout
         self.runout_helper.note_filament_present(eventtime,
@@ -72,6 +84,16 @@ class EncoderSensor:
             # Check for filament insertion
             # Filament is always assumed to be present on an encoder event
             self.runout_helper.note_filament_present(eventtime, True)
+
+    cmd_FILAMENT_MOTION_SENSOR_RESET_help = "Reset the filament motion sensor"
+    def cmd_FILAMENT_MOTION_SENSOR_RESET(self, gcmd):
+        eventtime = self.reactor.monotonic()
+        self._update_filament_runout_pos(eventtime)
+        self.runout_helper.note_filament_present(eventtime, True)
+    cmd_FILAMENT_MOTION_SENSOR_DELAY_help = "Delay motion runout checks"
+    def cmd_FILAMENT_MOTION_SENSOR_DELAY(self, gcmd):
+        delay = gcmd.get_float("DELAY", 1., minval=0.)
+        self.runout_check_after = self.reactor.monotonic() + delay
 
 def load_config_prefix(config):
     return EncoderSensor(config)
