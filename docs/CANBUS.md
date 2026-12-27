@@ -70,6 +70,14 @@ Found canbus_uuid=11aa22bb33cc, Application: Klipper
 Each device will have a unique identifier. In the above example,
 `11aa22bb33cc` is the micro-controller's "canbus_uuid".
 
+The rp2040 does not have a factory chip identifier and instead uses
+the unique id of its external flash chip. Some flash chips do not
+provide a unique id, which can result in multiple boards reporting
+the same canbus_uuid (or USB serial number). On these boards, enable "Store chip id in
+reserved flash sector" in the "make menuconfig" low-level options to
+generate a random id on first boot (stored in the last 4KiB of the
+first 2MiB of flash).
+
 Note that the `canbus_query.py` tool will only report uninitialized
 devices - if Klipper (or a similar tool) configures the device then it
 will no longer appear in the list.

@@ -16,6 +16,8 @@ uint32_t get_pclock_frequency(uint32_t reset_bit);
 void gpio_peripheral(uint32_t gpio, int func, int pull_up);
 void bootrom_reboot_usb_bootloader(void);
 void bootrom_read_unique_id(uint8_t *out, uint32_t maxlen);
+void bootrom_flash_program(uint32_t offset, const uint8_t *data
+                           , uint32_t count);
 
 // Force a function to run from ram
 #define UNIQSEC __FILE__ "." __stringify(__LINE__)
