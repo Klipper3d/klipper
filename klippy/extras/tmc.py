@@ -568,17 +568,20 @@ class TMCCommandHelper:
 
 # Helper class for "sensorless homing"
 class TMCVirtualPinHelper:
+    diag0_field = 'diag0_stall'
+    diag1_field = 'diag1_stall'
+    homing_tcoolthrs = 0xfffff
     def __init__(self, config, mcu_tmc):
         self.printer = config.get_printer()
         self.mcu_tmc = mcu_tmc
         self.fields = mcu_tmc.get_fields()
-        if self.fields.lookup_register('diag0_stall') is not None:
+        if self.fields.lookup_register(self.diag0_field) is not None:
             if config.get('diag0_pin', None) is not None:
                 self.diag_pin = config.get('diag0_pin')
-                self.diag_pin_field = 'diag0_stall'
+                self.diag_pin_field = self.diag0_field
             else:
                 self.diag_pin = config.get('diag1_pin', None)
-                self.diag_pin_field = 'diag1_stall'
+                self.diag_pin_field = self.diag1_field
         else:
             self.diag_pin = config.get('diag_pin', None)
             self.diag_pin_field = None
@@ -634,9 +637,10 @@ class TMCVirtualPinHelper:
             # On earlier drivers, "stealthchop" must be disabled
             self._set_field("en_pwm_mode", 0)
             self._set_field(self.diag_pin_field, 1)
-        # Enable tcoolthrs (if not already)
-        if self.fields.get_field("tcoolthrs") == 0:
-            self._set_field("tcoolthrs", 0xfffff)
+        # Keep a configured minimum velocity within the homing range.
+        tcoolthrs = self.fields.get_field("tcoolthrs")
+        if not tcoolthrs or tcoolthrs > self.homing_tcoolthrs:
+            self._set_field("tcoolthrs", self.homing_tcoolthrs)
         # Disable thigh
         reg = self.fields.lookup_register("thigh", None)
         if reg is not None:
