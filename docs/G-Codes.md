@@ -1162,13 +1162,14 @@ The pid_calibrate module is automatically loaded if a heater is defined
 in the config file.
 
 #### PID_CALIBRATE
-`PID_CALIBRATE HEATER=<config_name> TARGET=<temperature>
-[WRITE_FILE=1]`: Perform a PID calibration test. The specified heater
-will be enabled until the specified target temperature is reached, and
-then the heater will be turned off and on for several cycles. If the
-WRITE_FILE parameter is enabled, then the file /tmp/heattest.txt will
-be created with a log of all temperature samples taken during the
-test.
+`PID_CALIBRATE HEATER=<config_name> TARGET=<temperature> [WRITE_FILE=1]
+[ALGORITHM=<classic-zn|tyreus-luyben|no-overshoot|fast>]`: Perform a PID
+calibration test. The specified heater will be enabled until the
+specified target temperature is reached, and then the heater will be
+turned off and on for several cycles. If the WRITE_FILE parameter is
+enabled, then the file /tmp/heattest.txt will be created with a log of
+all temperature samples taken during the test. The optional ALGORITHM
+parameter selects the PID tuning rule (`classic-zn` by default).
 
 ### [print_stats]
 
