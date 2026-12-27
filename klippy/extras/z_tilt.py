@@ -67,8 +67,12 @@ class ZAdjustHelper:
         toolhead.set_position(curpos)
 
 class ZAdjustStatus:
-    def __init__(self, printer):
+    def __init__(self, printer, retry_helper):
+        self.retry_helper = retry_helper
+        gcode = printer.lookup_object('gcode')
+        self.Coord = gcode.Coord
         self.applied = False
+        self.iterations = []
         printer.register_event_handler("stepper_enable:motor_off",
                                         self._motor_off)
     def check_retry_result(self, retry_result):
@@ -77,10 +81,21 @@ class ZAdjustStatus:
         return retry_result
     def reset(self):
         self.applied = False
+        self.iterations = []
+    def add_iteration(self, positions, z_steppers, adjustments):
+        iteration = {
+            'probed_points': [self.Coord((p.bed_x, p.bed_y, p.bed_z))
+                              for p in positions],
+            'adjustments': {s.get_name(): a
+                            for s, a in zip(z_steppers, adjustments)},
+        }
+        self.iterations = self.iterations + [iteration]
     def get_status(self, eventtime):
-        return {'applied': self.applied}
+        return {'applied': self.applied,
+                'retry_tolerance': self.retry_helper.retry_tolerance,
+                'iterations': self.iterations}
     def _motor_off(self):
-        self.reset()
+        self.applied = False
 
 class RetryHelper:
     def __init__(self, config, error_msg_extra = ""):
@@ -88,6 +103,7 @@ class RetryHelper:
         self.default_max_retries = config.getint("retries", 0, minval=0)
         self.default_retry_tolerance = \
             config.getfloat("retry_tolerance", 0., above=0.)
+        self.retry_tolerance = self.default_retry_tolerance
         self.value_label = "Probed points range"
         self.error_msg_extra = error_msg_extra
     def start(self, gcmd):
@@ -132,7 +148,7 @@ class ZTilt:
         self.retry_helper = RetryHelper(config)
         self.probe_helper = probe.ProbePointsHelper(config, self.probe_finalize)
         self.probe_helper.minimum_points(2)
-        self.z_status = ZAdjustStatus(self.printer)
+        self.z_status = ZAdjustStatus(self.printer, self.retry_helper)
         self.z_helper = ZAdjustHelper(config, len(self.z_positions))
         # Register Z_TILT_ADJUST command
         gcode = self.printer.lookup_object('gcode')
@@ -163,6 +179,8 @@ class ZTilt:
         speed = self.probe_helper.get_lift_speed()
         adjustments = [x*x_adjust + y*y_adjust + z_adjust
                        for x, y in self.z_positions]
+        self.z_status.add_iteration(positions, self.z_helper.z_steppers,
+                                    adjustments)
         self.z_helper.adjust_steppers(adjustments, speed)
         return self.z_status.check_retry_result(
             self.retry_helper.check_retry([p[2] for p in positions]))

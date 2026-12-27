@@ -473,6 +473,24 @@ The following information is available in the `quad_gantry_level` object
 (this object is available if quad_gantry_level is defined):
 - `applied`: True if the gantry leveling process has been run and completed
   successfully.
+- `retry_tolerance`: The retry tolerance used by the last
+  `QUAD_GANTRY_LEVEL` command (or the value from the config file if
+  the command has not been run). The tolerance is only checked if
+  retries are enabled.
+- `iterations`: A list with the results of each probing pass of the
+  last `QUAD_GANTRY_LEVEL` command (empty if the command has not been
+  run). The list is cleared at the start of the command and it is
+  updated after each pass. Each entry is a dictionary containing the
+  following keys:
+  - `probed_points`: A list with the result of each probed point, as
+    measured prior to making the adjustments of that pass. Each result
+    is encoded as a [coordinate](#accessing-coordinates) using the
+    same convention as `probe.last_probe_position`.
+  - `adjustments`: A dictionary with the calculated adjustment (in mm)
+    for each Z stepper, where the key is the stepper name (eg,
+    `stepper_z1`). Only the differences between the adjustments are
+    meaningful - a stepper with a larger value is moved further in the
+    positive Z direction relative to the other steppers.
 
 ## query_endstops
 
@@ -680,6 +698,24 @@ The following information is available in the `z_tilt` object (this
 object is available if z_tilt is defined):
 - `applied`: True if the z-tilt leveling process has been run and completed
   successfully.
+- `retry_tolerance`: The retry tolerance used by the last
+  `Z_TILT_ADJUST` command (or the value from the config file if
+  the command has not been run). The tolerance is only checked if
+  retries are enabled.
+- `iterations`: A list with the results of each probing pass of the
+  last `Z_TILT_ADJUST` command (empty if the command has not been
+  run). The list is cleared at the start of the command and it is
+  updated after each pass. Each entry is a dictionary containing the
+  following keys:
+  - `probed_points`: A list with the result of each probed point, as
+    measured prior to making the adjustments of that pass. Each result
+    is encoded as a [coordinate](#accessing-coordinates) using the
+    same convention as `probe.last_probe_position`.
+  - `adjustments`: A dictionary with the calculated adjustment (in mm)
+    for each Z stepper, where the key is the stepper name (eg,
+    `stepper_z1`). Only the differences between the adjustments are
+    meaningful - a stepper with a larger value is moved further in the
+    positive Z direction relative to the other steppers.
 
 ## Accessing Coordinates
 
