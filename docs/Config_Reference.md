@@ -5766,6 +5766,19 @@ host_mcu:
 
 ## Other Custom Modules
 
+### [webhooks]
+
+The `webhooks` module provides the HTTP/websocket API that Moonraker, Mainsail, and other clients use to query printer status and subscribe to real-time updates. The default status-polling interval is 0.25 seconds (250 ms). On hosts with many connected clients or heavy printer configurations, this polling can consume significant reactor time and cause "Timer too close" stalls at print start.
+
+```ini
+[webhooks]
+#subscription_refresh_time: 0.25
+#   Status subscription polling interval in seconds. Minimum 0.01.
+#   Raising this value (e.g., to 1.0) reduces reactor load and can
+#   prevent "Timer too close" shutdowns on busy systems. The default
+#   is 0.25 seconds.
+```
+
 ### [palette2]
 
 Palette 2 multimaterial support - provides a tighter integration

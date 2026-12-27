@@ -1,0 +1,6 @@
+DICTIONARY atmega2560.dict
+CONFIG webhooks.cfg
+
+# Verify a [webhooks] section with subscription_refresh_time loads cleanly
+GET_POSITION
+STATUS
