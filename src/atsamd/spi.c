@@ -33,7 +33,12 @@ spi_setup(uint32_t bus, uint8_t mode, uint32_t rate)
                       | SERCOM_SPI_CTRLA_ENABLE);
     Sercom *sercom = sercom_enable_pclock(bus);
     SercomSpi *ss = &sercom->SPI;
-    uint32_t baud = sercom_get_pclock_frequency(bus) / (2 * rate) - 1;
+    // SCK = pclk / (2 * (BAUD + 1)). Round the divisor up and
+    // saturate at the slowest clock the eight-bit register can select.
+    uint32_t pclk = sercom_get_pclock_frequency(bus);
+    uint32_t baud = rate ? (pclk - 1) / rate / 2 : 255;
+    if (baud > 255)
+        baud = 255;
     spi_init(bus, ss, ctrla, baud);
     return (struct spi_config){ .ss = ss, .ctrla = ctrla, .baud = baud };
 }
