@@ -19,8 +19,9 @@ get_system_time(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    double t = (double)ts.tv_sec + (double)ts.tv_nsec * .000000001;
-    return (uint32_t)(t * CONFIG_CLOCK_FREQ);
+    // Wrap whole seconds in unsigned arithmetic before adding partial ticks.
+    uint32_t ticks = (uint32_t)ts.tv_sec * CONFIG_CLOCK_FREQ;
+    return ticks + (uint64_t)ts.tv_nsec * CONFIG_CLOCK_FREQ / 1000000000;
 }
 
 

@@ -38,8 +38,9 @@ static struct {
 static inline uint32_t
 timespec_to_time(struct timespec ts)
 {
-    return ((ts.tv_sec - TimerInfo.start_sec) * CONFIG_CLOCK_FREQ
-            + ts.tv_nsec / NSECS_PER_TICK);
+    // Keep tick rollover defined even with a signed 32-bit time_t.
+    uint32_t secs = (uint32_t)ts.tv_sec - (uint32_t)TimerInfo.start_sec;
+    return secs * CONFIG_CLOCK_FREQ + ts.tv_nsec / NSECS_PER_TICK;
 }
 
 // Convert an internal time counter to a 'struct timespec'
