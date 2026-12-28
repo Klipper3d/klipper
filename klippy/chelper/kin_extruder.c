@@ -31,31 +31,6 @@ struct pa_params {
 //                             from=t-smooth_time/2, to=t+smooth_time/2)
 //         / ((smooth_time/2)**2))
 
-// Calculate the definitive integral of the motion formula:
-//   position(t) = base + t * (start_v + t * half_accel)
-static double
-extruder_integrate(double base, double start_v, double half_accel
-                   , double start, double end)
-{
-    double half_v = .5 * start_v, sixth_a = (1. / 3.) * half_accel;
-    double si = start * (base + start * (half_v + start * sixth_a));
-    double ei = end * (base + end * (half_v + end * sixth_a));
-    return ei - si;
-}
-
-// Calculate the definitive integral of time weighted position:
-//   weighted_position(t) = t * (base + t * (start_v + t * half_accel))
-static double
-extruder_integrate_time(double base, double start_v, double half_accel
-                        , double start, double end)
-{
-    double half_b = .5 * base, third_v = (1. / 3.) * start_v;
-    double eighth_a = .25 * half_accel;
-    double si = start * start * (half_b + start * (third_v + start * eighth_a));
-    double ei = end * end * (half_b + end * (third_v + end * eighth_a));
-    return ei - si;
-}
-
 // Calculate the definitive integral of extruder for a given move
 static double
 pa_move_integrate(struct move *m, struct list_head *pa_list
@@ -79,29 +54,36 @@ pa_move_integrate(struct move *m, struct list_head *pa_list
     // Calculate base position and velocity with pressure advance
     base += pressure_advance * m->start_v;
     double start_v = m->start_v + pressure_advance * 2. * m->half_accel;
-    // Calculate definitive integral
+    // Integrate (t - time_offset) * position(t) about the interval
+    // midpoint. Subtracting antiderivatives loses precision when the
+    // move lasts much longer than the pressure advance smoothing time.
+    double duration = end - start;
+    double mid = start + .5 * duration;
+    double weight = (start - time_offset) + .5 * duration;
     double ha = m->half_accel;
-    double iext = extruder_integrate(base, start_v, ha, start, end);
-    double wgt_ext = extruder_integrate_time(base, start_v, ha, start, end);
-    return wgt_ext - time_offset * iext;
+    double pos = base + mid * (start_v + mid * ha);
+    double vel = start_v + 2. * mid * ha;
+    // Odd terms integrate to zero on the symmetric interval.
+    double avg_t2 = duration * duration * (1. / 12.);
+    return duration * (weight * pos + avg_t2 * (vel + weight * ha));
 }
 
 // Calculate the definitive integral of the extruder over a range of moves
 static double
-pa_range_integrate(struct move *m, double move_time
+pa_range_integrate(struct move *m, double move_time, double distance
                    , struct list_head *pa_list, double hst)
 {
     // Calculate integral for the current move
     double res = 0., start = move_time - hst, end = move_time + hst;
     double start_base = m->start_pos.x;
-    res += pa_move_integrate(m, pa_list, 0., start, move_time, start);
-    res -= pa_move_integrate(m, pa_list, 0., move_time, end, end);
+    res += pa_move_integrate(m, pa_list, -distance, start, move_time, start);
+    res -= pa_move_integrate(m, pa_list, -distance, move_time, end, end);
     // Integrate over previous moves
     struct move *prev = m;
     while (unlikely(start < 0.)) {
         prev = list_prev_entry(prev, node);
         start += prev->move_t;
-        double base = prev->start_pos.x - start_base;
+        double base = prev->start_pos.x - start_base - distance;
         res += pa_move_integrate(prev, pa_list, base, start
                                  , prev->move_t, start);
     }
@@ -109,7 +91,7 @@ pa_range_integrate(struct move *m, double move_time
     while (unlikely(end > m->move_t)) {
         end -= m->move_t;
         m = list_next_entry(m, node);
-        double base = m->start_pos.x - start_base;
+        double base = m->start_pos.x - start_base - distance;
         res -= pa_move_integrate(m, pa_list, base, 0., end, end);
     }
     return res;
@@ -131,8 +113,11 @@ extruder_calc_position(struct stepper_kinematics *sk, struct move *m
         // Pressure advance not enabled
         return m->start_pos.x + move_get_distance(m, move_time);
     // Apply pressure advance and average over smooth_time
-    double area = pa_range_integrate(m, move_time, &es->pa_list, hst);
-    return m->start_pos.x + area * es->inv_half_smooth_time2;
+    // The normalized kernel preserves constants. Integrate deviations
+    // from the nominal sample position to keep the operands small.
+    double distance = move_get_distance(m, move_time);
+    double area = pa_range_integrate(m, move_time, distance, &es->pa_list, hst);
+    return m->start_pos.x + (distance + area * es->inv_half_smooth_time2);
 }
 
 void __visible
