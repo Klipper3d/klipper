@@ -43,7 +43,7 @@ enable_pclock(uint32_t pclk_id, int32_t pm_id)
 {
     route_pclock(pclk_id, CLKGEN_MAIN);
     if (pm_id >= 0) {
-        uint32_t pm_port = pm_id / 32, pm_bit = 1 << (pm_id % 32);
+        uint32_t pm_port = pm_id / 32, pm_bit = 1u << (pm_id % 32);
         (&MCLK->APBAMASK.reg)[pm_port] |= pm_bit;
     }
 }

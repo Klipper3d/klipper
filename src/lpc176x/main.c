@@ -29,7 +29,7 @@ void
 watchdog_init(void)
 {
     LPC_WDT->WDTC = 4000000 / 2; // 500ms timeout
-    LPC_WDT->WDCLKSEL = 1<<31; // Lock to internal RC
+    LPC_WDT->WDCLKSEL = 1u<<31; // Lock to internal RC
     LPC_WDT->WDMOD = 0x03; // select reset and enable
     watchdog_reset();
 }

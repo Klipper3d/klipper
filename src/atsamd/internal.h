@@ -19,7 +19,7 @@
 
 #define GPIO(PORT, NUM) (((PORT)-'A') * 32 + (NUM))
 #define GPIO2PORT(PIN) ((PIN) / 32)
-#define GPIO2BIT(PIN) (1<<((PIN) % 32))
+#define GPIO2BIT(PIN) (1u<<((PIN) % 32))
 
 #define GET_FUSE(REG)                                           \
     ((*((uint32_t*)(REG##_ADDR)) & (REG##_Msk)) >> (REG##_Pos))

@@ -17,7 +17,7 @@
 
 #define GPIO(PORT, NUM) (((PORT)-'A') * 32 + (NUM))
 #define GPIO2PORT(PIN) ((PIN) / 32)
-#define GPIO2BIT(PIN) (1<<((PIN) % 32))
+#define GPIO2BIT(PIN) (1u<<((PIN) % 32))
 
 void gpio_peripheral(uint32_t gpio, char ptype, int32_t pull_up);
 int is_enabled_pclock(uint32_t id);

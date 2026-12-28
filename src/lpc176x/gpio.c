@@ -35,8 +35,8 @@ gpio_peripheral(uint32_t gpio, int func, int pull_up)
         pin_pos -= 32;
         bank_pos++;
     }
-    uint32_t sel_bits = (func & 0x03) << pin_pos, mask = ~(0x03 << pin_pos);
-    uint32_t mode = (pull_up ? (pull_up > 0 ? 0x00 : 0x03) : 0x02) << pin_pos;
+    uint32_t sel_bits = (func & 0x03u) << pin_pos, mask = ~(0x03u << pin_pos);
+    uint32_t mode = (pull_up ? (pull_up > 0 ? 0x00 : 0x03) : 0x02u) << pin_pos;
     volatile uint32_t *pinsel = &LPC_PINCON->PINSEL0;
     volatile uint32_t *pinmode = &LPC_PINCON->PINMODE0;
     irqstatus_t flag = irq_save();

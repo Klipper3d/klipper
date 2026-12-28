@@ -28,9 +28,9 @@ gpio_peripheral(uint32_t gpio, char ptype, int32_t pull_up)
     }
     if (pull_up) {
         if (pull_up > 0)
-            pg->OUTSET.reg = (1<<bit);
+            pg->OUTSET.reg = (1u<<bit);
         else
-            pg->OUTCLR.reg = (1<<bit);
+            pg->OUTCLR.reg = (1u<<bit);
     }
 
     pg->PINCFG[bit].reg = ((ptype ? PORT_PINCFG_PMUXEN : 0)

@@ -17,7 +17,7 @@
 
 #define GPIO(PORT, NUM) ((PORT) * 32 + (NUM))
 #define GPIO2PORT(PIN) ((PIN) / 32)
-#define GPIO2BIT(PIN) (1<<((PIN) % 32))
+#define GPIO2BIT(PIN) (1u<<((PIN) % 32))
 
 struct gpio_regs {
     uint32_t pad_0[77]; // 77*4=308=134h
