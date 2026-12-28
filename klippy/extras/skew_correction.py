@@ -12,9 +12,13 @@
 import math
 
 def calc_skew_factor(ac, bd, ad):
+    if not all(0. < v < float("inf") for v in (ac, bd, ad)):
+        raise ValueError("Invalid skew measurements")
     side = math.sqrt(2*ac*ac + 2*bd*bd - 4*ad*ad) / 2.
-    return math.tan(math.pi/2 - math.acos(
-        (ac*ac - side*side - ad*ad) / (2*side*ad)))
+    cosine = (ac*ac - side*side - ad*ad) / (2*side*ad)
+    if not -1. < cosine < 1.:
+        raise ValueError("Invalid skew measurements")
+    return math.tan(math.pi/2 - math.acos(cosine))
 
 class PrinterSkew:
     def __init__(self, config):
@@ -71,6 +75,7 @@ class PrinterSkew:
         corrected_pos = self.calc_skew(newpos)
         self.next_transform.move(corrected_pos, speed)
     def _update_skew(self, xy_factor, xz_factor, yz_factor):
+        self.current_profile_name = ""
         self.xy_factor = xy_factor
         self.xz_factor = xz_factor
         self.yz_factor = yz_factor
@@ -82,6 +87,7 @@ class PrinterSkew:
         planes = ["XY", "XZ", "YZ"]
         factors = [self.xy_factor, self.xz_factor, self.yz_factor]
         for plane, fac in zip(planes, factors):
+            fac = math.atan(fac)
             out += '\n' + plane
             out += " Skew: %.6f radians, %.2f degrees" % (
                 fac, math.degrees(fac))
@@ -91,7 +97,10 @@ class PrinterSkew:
         ac = gcmd.get_float("AC", above=0.)
         bd = gcmd.get_float("BD", above=0.)
         ad = gcmd.get_float("AD", above=0.)
-        factor = calc_skew_factor(ac, bd, ad)
+        try:
+            factor = math.atan(calc_skew_factor(ac, bd, ad))
+        except (ValueError, ArithmeticError):
+            raise gcmd.error("Invalid skew measurements")
         gcmd.respond_info("Calculated Skew: %.6f radians, %.2f degrees"
                           % (factor, math.degrees(factor)))
     cmd_SET_SKEW_help = "Set skew based on lengths of measured object"
@@ -99,26 +108,29 @@ class PrinterSkew:
         if gcmd.get_int("CLEAR", 0):
             self._update_skew(0., 0., 0.)
             return
-        planes = ["XY", "XZ", "YZ"]
-        for plane in planes:
+        # Validate every supplied plane before changing the transform.
+        factors = [self.xy_factor, self.xz_factor, self.yz_factor]
+        supplied = False
+        for i, plane in enumerate(("XY", "XZ", "YZ")):
             lengths = gcmd.get(plane, None)
             if lengths is not None:
                 try:
                     lengths = lengths.strip().split(",", 2)
                     lengths = [float(l.strip()) for l in lengths]
                     if len(lengths) != 3:
-                        raise Exception
-                except Exception:
+                        raise ValueError()
+                    factors[i] = calc_skew_factor(*lengths)
+                    supplied = True
+                except (ValueError, ArithmeticError):
                     raise gcmd.error(
                         "skew_correction: improperly formatted entry for "
                         "plane [%s]\n%s" % (plane, gcmd.get_commandline()))
-                factor = plane.lower() + '_factor'
-                setattr(self, factor, calc_skew_factor(*lengths))
+        if supplied:
+            self._update_skew(*factors)
     cmd_SKEW_PROFILE_help = "Profile management for skew_correction"
     def cmd_SKEW_PROFILE(self, gcmd):
         if gcmd.get('LOAD', None) is not None:
             name = gcmd.get('LOAD')
-            self.current_profile_name = name
             prof = self.skew_profiles.get(name)
             if prof is None:
                 gcmd.respond_info(
@@ -126,6 +138,7 @@ class PrinterSkew:
                     % (name))
                 return
             self._update_skew(prof['xy_skew'], prof['xz_skew'], prof['yz_skew'])
+            self.current_profile_name = name
         elif gcmd.get('SAVE', None) is not None:
             name = gcmd.get('SAVE')
             configfile = self.printer.lookup_object('configfile')
