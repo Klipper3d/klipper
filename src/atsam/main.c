@@ -45,9 +45,9 @@ int
 is_enabled_pclock(uint32_t id)
 {
     if (id < 32)
-        return !!(PMC->PMC_PCSR0 & (1 << id));
+        return !!(PMC->PMC_PCSR0 & (1u << id));
     else
-        return !!(PMC->PMC_PCSR1 & (1 << (id - 32)));
+        return !!(PMC->PMC_PCSR1 & (1u << (id - 32)));
 }
 
 // Enable a peripheral clock
@@ -55,9 +55,9 @@ void
 enable_pclock(uint32_t id)
 {
     if (id < 32)
-        PMC->PMC_PCER0 = 1 << id;
+        PMC->PMC_PCER0 = 1u << id;
     else
-        PMC->PMC_PCER1 = 1 << (id - 32);
+        PMC->PMC_PCER1 = 1u << (id - 32);
 }
 
 // Return the frequency of the given peripheral clock
@@ -77,9 +77,9 @@ get_pclock_frequency(uint32_t id)
  ****************************************************************/
 
 #if CONFIG_MACH_SAME70
-#define RST_PARAMS ((0xA5 << RSTC_CR_KEY_Pos) | RSTC_CR_PROCRST)
+#define RST_PARAMS ((0xA5u << RSTC_CR_KEY_Pos) | RSTC_CR_PROCRST)
 #else
-#define RST_PARAMS ((0xA5 << RSTC_CR_KEY_Pos) | RSTC_CR_PROCRST \
+#define RST_PARAMS ((0xA5u << RSTC_CR_KEY_Pos) | RSTC_CR_PROCRST \
                     | RSTC_CR_PERRST)
 #endif
 
