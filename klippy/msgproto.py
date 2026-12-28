@@ -1,9 +1,10 @@
 # Protocol definitions for firmware communication
 #
-# Copyright (C) 2016-2024  Kevin O'Connor <kevin@koconnor.net>
+# Copyright (C) 2016-2026  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import json, zlib, logging
+import util
 
 DefaultMessages = {
     "identify_response offset=%u data=%.*s": 0,
@@ -460,6 +461,6 @@ class MessageParser:
                         name, self.config[name])
         return value
     def get_constant_float(self, name, default=sentinel):
-        return self.get_constant(name, default, parser=float)
+        return self.get_constant(name, default, parser=util.finite_float)
     def get_constant_int(self, name, default=sentinel):
         return self.get_constant(name, default, parser=int)
