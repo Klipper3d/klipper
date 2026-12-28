@@ -89,6 +89,20 @@ class ArcSupport:
         if not (asPlanar[0] or asPlanar[1]):
             raise gcmd.error("G2/G3 requires IJ, IK or JK parameters")
 
+        # Subtracting a G-code offset may change the last bit of a
+        # coordinate. Recognize the same G1 endpoint in toolhead space
+        # without treating a distinct short arc as a full turn.
+        if self.plane != ARC_PLANE_X_Z:
+            base = getattr(self.gcode_move, 'base_position', None)
+            pos = gcodestatus.get('position')
+            if base is not None and pos is not None and all(
+                    asTarget[i] == currentPos[i]
+                    or asTarget[i] + base[i] == pos[i]
+                    for i in axes[:2]):
+                currentPos = list(currentPos)
+                for i in axes[:2]:
+                    currentPos[i] = asTarget[i]
+
         # Build linear coordinates to move
         self.planArc(currentPos, asTarget, asPlanar, clockwise,
                      gcmd, absolut_extrude, *axes)
@@ -98,14 +112,12 @@ class ArcSupport:
     #
     # The arc is approximated by generating many small linear segments.
     # The length of each segment is configured in MM_PER_ARC_SEGMENT
-    # Arcs smaller then this value, will be a Line only
+    # Short partial arcs are approximated by a single line.
     #
     # alpha and beta axes are the current plane, helical axis is linear travel
     def planArc(self, currentPos, targetPos, offset, clockwise,
                 gcmd, absolut_extrude,
                 alpha_axis, beta_axis, helical_axis):
-        # todo: sometimes produces full circles
-
         # Radius vector from center to current location
         r_P = -offset[0]
         r_Q = -offset[1]
@@ -122,12 +134,21 @@ class ArcSupport:
         if clockwise:
             angular_travel -= 2. * math.pi
 
-        if (angular_travel == 0.
-            and currentPos[alpha_axis] == targetPos[alpha_axis]
-            and currentPos[beta_axis] == targetPos[beta_axis]):
-            # Make a circle if the angular rotation is 0 and the
-            # target is current position
-            angular_travel = 2. * math.pi
+        # Equal in-plane endpoints request a complete turn. Rounding
+        # the center can otherwise give atan2 a tiny nonzero numerator.
+        # Preserve the established G18 interpretation, including its
+        # full-turn fallback and segment count.
+        closed = (currentPos[alpha_axis] == targetPos[alpha_axis] and
+                  currentPos[beta_axis] == targetPos[beta_axis])
+        min_segments = 1
+        if closed:
+            if (alpha_axis, beta_axis) == (X_AXIS, Z_AXIS):
+                if angular_travel == 0.:
+                    angular_travel = 2. * math.pi
+            else:
+                angular_travel = (-2. if clockwise else 2.) * math.pi
+                # One or two chords cannot enclose an area.
+                min_segments = 3
 
         # Determine number of segments
         linear_travel = targetPos[helical_axis] - currentPos[helical_axis]
@@ -137,7 +158,8 @@ class ArcSupport:
             mm_of_travel = math.hypot(flat_mm, linear_travel)
         else:
             mm_of_travel = math.fabs(flat_mm)
-        segments = max(1., math.floor(mm_of_travel / self.mm_per_arc_segment))
+        segments = max(min_segments,
+                       math.floor(mm_of_travel / self.mm_per_arc_segment))
 
         # Generate coordinates
         theta_per_segment = angular_travel / segments
