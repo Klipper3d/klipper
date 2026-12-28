@@ -12,6 +12,12 @@
 #include "internal.h" // enable_pclock
 #include "sched.h" // sched_main
 
+#if !CONFIG_STM32_CLOCK_REF_INTERNAL \
+    && CONFIG_MACH_STM32F103 \
+    && (2 * CONFIG_CLOCK_FREQ) % CONFIG_CLOCK_REF_FREQ
+#error "Unable to generate the requested clock rate from this crystal"
+#endif
+
 
 /****************************************************************
  * Clock setup

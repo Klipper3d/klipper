@@ -13,6 +13,11 @@
 #include "internal.h" // enable_pclock
 #include "sched.h" // sched_main
 
+#if !CONFIG_STM32_CLOCK_REF_INTERNAL \
+    && CONFIG_CLOCK_REF_FREQ % 4000000
+#error "Unable to generate the requested clock rate from this crystal"
+#endif
+
 #define FREQ_PERIPH_DIV 2
 #define FREQ_PERIPH (CONFIG_CLOCK_FREQ / FREQ_PERIPH_DIV)
 

@@ -13,6 +13,11 @@
 #include "internal.h" // enable_pclock
 #include "sched.h" // sched_main
 
+#if !CONFIG_STM32_CLOCK_REF_INTERNAL \
+    && CONFIG_CLOCK_FREQ % CONFIG_CLOCK_REF_FREQ
+#error "Unable to generate the requested clock rate from this crystal"
+#endif
+
 
 /****************************************************************
  * Clock setup
@@ -66,11 +71,12 @@ pll_setup(void)
     if (!CONFIG_STM32_CLOCK_REF_INTERNAL) {
         // Configure 48Mhz PLL from external crystal (HSE)
         uint32_t div = CONFIG_CLOCK_FREQ / CONFIG_CLOCK_REF_FREQ;
-        RCC->CR = ((RCC->CR & ~RCC_CR_HSITRIM) | RCC_CR_HSEON
-                   | (CONFIG_STM32F0_TRIM << RCC_CR_HSITRIM_Pos));
+        RCC->CR |= RCC_CR_HSEON;
         cfgr = RCC_CFGR_PLLSRC_HSE_PREDIV | ((div - 2) << RCC_CFGR_PLLMUL_Pos);
     } else {
         // Configure 48Mhz PLL from internal 8Mhz oscillator (HSI)
+        RCC->CR = ((RCC->CR & ~RCC_CR_HSITRIM)
+                   | (CONFIG_STM32F0_TRIM << RCC_CR_HSITRIM_Pos));
         uint32_t div2 = (CONFIG_CLOCK_FREQ / 8000000) * 2;
         cfgr = RCC_CFGR_PLLSRC_HSI_DIV2 | ((div2 - 2) << RCC_CFGR_PLLMUL_Pos);
     }

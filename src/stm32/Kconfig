@@ -375,7 +375,8 @@ config CLOCK_REF_FREQ
     default 8000000
 
 config STM32F0_TRIM
-    int "Internal clock trim override" if LOW_LEVEL_OPTIONS && MACH_STM32F0 && STM32_CLOCK_REF_INTERNAL && !USBSERIAL
+    int "Internal clock trim override" if LOW_LEVEL_OPTIONS && MACH_STM32F0 && STM32_CLOCK_REF_INTERNAL && !USB
+    range 0 31
     default 16
     help
         Specify the internal clock trim value. Setting this can be
