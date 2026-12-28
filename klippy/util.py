@@ -1,10 +1,10 @@
 # Low level unix utility functions
 #
-# Copyright (C) 2016-2020  Kevin O'Connor <kevin@koconnor.net>
+# Copyright (C) 2016-2026  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import sys, os, pty, fcntl, termios, signal, logging, json, time
-import subprocess, traceback, shlex
+import sys, logging, json, time, unicodedata, math, traceback
+import os, pty, fcntl, termios, signal, subprocess, shlex
 
 
 ######################################################################
@@ -45,6 +45,50 @@ def create_pty(ptyname):
     old[3] = old[3] & ~termios.ECHO
     termios.tcsetattr(mfd, termios.TCSADRAIN, old)
     return mfd
+
+
+######################################################################
+# String parsing helpers
+######################################################################
+
+# Verify a string does not contain control characters
+def safe_str(s):
+    s = str(s)
+    if s.isalnum():
+        return s
+    ucat = unicodedata.category
+    if any([ucat(c).startswith('C') for c in s]):
+        raise ValueError("Invalid control character in string")
+    return s
+
+# Same as safe_str() but for python2
+def safe_str_python2(s):
+    s = str(s)
+    if s.isalnum():
+        return s
+    us = s.decode('utf-8')
+    ucat = unicodedata.category
+    if any([ucat(c).startswith('C') for c in us]):
+        raise ValueError("Invalid control character in string")
+    return s
+
+# Verify a float is finite
+def finite_float(v):
+    v = float(v)
+    if not math.isfinite(v):
+        raise ValueError("Not a finite float")
+    return v
+
+# Same as finite_float() but for python2
+def finite_float_python2(v):
+    v = float(v)
+    if math.isinf(v) or math.isnan(v):
+        raise ValueError("Not a finite float")
+    return v
+
+if sys.version_info.major < 3:
+    safe_str = safe_str_python2
+    finite_float = finite_float_python2
 
 
 ######################################################################
