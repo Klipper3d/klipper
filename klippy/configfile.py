@@ -312,9 +312,15 @@ class ConfigAutoSave:
         return {'save_config_pending': self.save_config_pending,
                 'save_config_pending_items': self.status_save_pending}
     def set(self, section, option, value):
+        try:
+            util.safe_str(section)
+            util.safe_str(option)
+            svalue = str(value)
+            util.safe_str(svalue.replace('\n', ''))
+        except ValueError as e:
+            raise self.printer.command_error(str(e))
         if not self.fileconfig.has_section(section):
             self.fileconfig.add_section(section)
-        svalue = str(value)
         self.fileconfig.set(section, option, svalue)
         pending = dict(self.status_save_pending)
         if not section in pending or pending[section] is None:
