@@ -1,9 +1,10 @@
 # Code for reading and writing the Klipper config file
 #
-# Copyright (C) 2016-2024  Kevin O'Connor <kevin@koconnor.net>
+# Copyright (C) 2016-2026  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import sys, os, glob, re, time, logging, configparser, io
+import util
 
 error = configparser.Error
 
@@ -65,9 +66,11 @@ class ConfigWrapper:
                note_valid=True):
         return self._get_wrapper(self.fileconfig.getint, option, default,
                                  minval, maxval, note_valid=note_valid)
+    def _get_finite_float(self, section, option):
+        return util.finite_float(self.fileconfig.getfloat(section, option))
     def getfloat(self, option, default=sentinel, minval=None, maxval=None,
                  above=None, below=None, note_valid=True):
-        return self._get_wrapper(self.fileconfig.getfloat, option, default,
+        return self._get_wrapper(self._get_finite_float, option, default,
                                  minval, maxval, above, below,
                                  note_valid=note_valid)
     def getboolean(self, option, default=sentinel, note_valid=True):
@@ -115,7 +118,7 @@ class ConfigWrapper:
     def getfloatlist(self, option, default=sentinel, sep=',', count=None,
                      note_valid=True):
         return self.getlists(option, default, seps=(sep,), count=count,
-                             parser=float, note_valid=note_valid)
+                             parser=util.finite_float, note_valid=note_valid)
     def getsection(self, section):
         return ConfigWrapper(self.printer, self.fileconfig,
                              self.access_tracking, section)
