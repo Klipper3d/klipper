@@ -27,6 +27,7 @@ static struct canbus_data {
     // Tx data
     struct task_wake tx_wake;
     uint8_t transmit_pos, transmit_max;
+    uint8_t notify_uuid;
 
     // Rx data
     struct task_wake rx_wake;
@@ -50,11 +51,18 @@ canserial_notify_tx(void)
     sched_wake_task(&CanData.tx_wake);
 }
 
+static void can_send_uuid(void);
+
 void
 canserial_tx_task(void)
 {
     if (!sched_check_wake(&CanData.tx_wake))
         return;
+    if (CanData.notify_uuid) {
+        can_send_uuid();
+        if (CanData.notify_uuid)
+            return;
+    }
     uint32_t id = CanData.assigned_id;
     if (!id) {
         CanData.transmit_pos = CanData.transmit_max = 0;
@@ -143,22 +151,15 @@ can_decode_nodeid(int nodeid)
 }
 
 static void
-can_process_query_unassigned(struct canbus_msg *msg)
+can_send_uuid(void)
 {
-    if (CanData.assigned_id)
-        return;
     struct canbus_msg send;
     send.id = CANBUS_ID_ADMIN_RESP;
     send.dlc = 8;
     send.data[0] = CANBUS_RESP_NEED_NODEID;
     memcpy(&send.data[1], CanData.uuid, sizeof(CanData.uuid));
     send.data[7] = CANBUS_CMD_SET_KLIPPER_NODEID;
-    // Send with retry
-    for (;;) {
-        int ret = canbus_send(&send);
-        if (ret >= 0)
-            return;
-    }
+    CanData.notify_uuid = canbus_send(&send) < 0;
 }
 
 static void
@@ -201,7 +202,8 @@ can_process_admin(struct canbus_msg *msg)
         return;
     switch (msg->data[0]) {
     case CANBUS_CMD_QUERY_UNASSIGNED:
-        can_process_query_unassigned(msg);
+        if (!CanData.assigned_id)
+            can_send_uuid();
         break;
     case CANBUS_CMD_SET_KLIPPER_NODEID:
         can_process_set_klipper_nodeid(msg);
