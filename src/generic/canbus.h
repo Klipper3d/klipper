@@ -13,7 +13,7 @@ struct canbus_msg {
 };
 
 #define CANMSG_ID_RTR (1<<30)
-#define CANMSG_ID_EFF (1<<31)
+#define CANMSG_ID_EFF (0x80000000u)
 
 #define CANMSG_DATA_LEN(msg) ((msg)->dlc > 8 ? 8 : (msg)->dlc)
 

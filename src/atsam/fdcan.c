@@ -112,7 +112,7 @@ canhw_send(struct canbus_msg *msg)
 static void
 can_filter(uint32_t index, uint32_t id)
 {
-    MSG_RAM.FLS[index] = ((0x2 << 30) // Classic filter
+    MSG_RAM.FLS[index] = ((0x2u << 30) // Classic filter
                           | (0x1 << 27) // Store in Rx FIFO 0 if filter matches
                           | (id << 16)
                           | 0x7FF); // mask all enabled
