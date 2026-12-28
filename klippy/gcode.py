@@ -1,9 +1,10 @@
 # Parse gcode commands
 #
-# Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
+# Copyright (C) 2016-2026  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, re, logging, collections, shlex, operator
+import util
 
 class CommandError(Exception):
     pass
@@ -92,7 +93,7 @@ class GCodeCommand:
         return self.get(name, default, parser=int, minval=minval, maxval=maxval)
     def get_float(self, name, default=sentinel, minval=None, maxval=None,
                   above=None, below=None):
-        return self.get(name, default, parser=float, minval=minval,
+        return self.get(name, default, parser=util.finite_float, minval=minval,
                         maxval=maxval, above=above, below=below)
 
 # Parse and dispatch G-Code commands
