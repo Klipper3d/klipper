@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging, math, json, collections
-from . import probe
+from . import manual_probe, probe
 
 PROFILE_VERSION = 1
 PROFILE_OPTIONS = {
@@ -574,6 +574,9 @@ class BedMeshCalibrate:
             if not round_count & 1:
                 raise gcmd.error(
                     "bed_mesh: ROUND_PROBE_COUNT must be odd for round beds")
+        # A manual probe releases the G-Code mutex between points.
+        # A new calibration or dump with overrides would replace its path.
+        manual_probe.verify_no_manual_probe(self.printer)
         # reset default configuration
         self.radius = self.orig_config['radius']
         self.origin = self.orig_config['origin']

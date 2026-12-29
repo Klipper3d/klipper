@@ -625,6 +625,9 @@ This will update the mesh configuration and probe points using the
 supplied parameters prior to returning the result.   It is recommended
 to omit mesh parameters unless it is desired to visualize the probe points
 and/or travel path before performing `BED_MESH_CALIBRATE`.
+While a manual probe is waiting for input, omit `mesh_args` to inspect
+the current points. Finish or abort the manual probe before requesting
+different points or starting another calibration.
 
 ## Visualization and analysis
 

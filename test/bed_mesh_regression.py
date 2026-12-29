@@ -157,6 +157,7 @@ class TestMeshPoints(unittest.TestCase):
         mgr.faulty_regions = []
         mgr.substitutes = {}
         mgr.probe_helper = Mock()
+        mgr.is_round = True
 
     def generate(self):
         cal = self.cal
@@ -213,7 +214,8 @@ class TestMeshPoints(unittest.TestCase):
         cal.orig_config.update(cal.mesh_config, algo='lagrange')
         cal.adaptive_margin = 0.
         cal.printer = Mock()
-        cal.printer.lookup_object.return_value = None
+        cal.printer.lookup_object.side_effect = (
+            lambda key, default=None: cal.gcode if key == 'gcode' else default)
         cal.probe_mgr.start_probe = Mock()
         return cal
 
@@ -248,12 +250,40 @@ class TestMeshPoints(unittest.TestCase):
                     mgr.probe_helper.update_probe_points.assert_not_called()
                     mgr.start_probe.assert_not_called()
 
+    def test_pending_manual_probe(self):
+        cal = self.prepare_calibration()
+        cal._profile_name = 'full'
+        cal.origin = (125., 140.)
+        points = self.generate()
+        mgr = cal.probe_mgr
+        mgr.probe_helper.reset_mock()
+        cal.printer.config_error = ValueError
+        # An existing ACCEPT handler marks a pending manual point.
+        cal.gcode.register_command.side_effect = ValueError
+        self.assertIs(cal.dump_calibration()["points"], points)
+        for action in (cal.dump_calibration, cal.cmd_BED_MESH_CALIBRATE):
+            with self.subTest(action=action.__name__):
+                cmd = self.command(ADAPTIVE='1', ROUND_PROBE_COUNT='5',
+                                   PROFILE='replacement')
+                with self.assertRaisesRegex(RuntimeError, "manual Z probe"):
+                    action(cmd)
+                self.assertEqual(cal._profile_name, 'full')
+                self.assertEqual(cal.origin, (125., 140.))
+                self.assertEqual(cal.mesh_config['x_count'], 11)
+                self.assertIs(mgr.get_base_points(), points)
+                mgr.probe_helper.update_probe_points.assert_not_called()
+                mgr.start_probe.assert_not_called()
+                cal.bedmesh.set_mesh.assert_not_called()
+        # Once ACCEPT is released an override can generate a fresh path.
+        cal.gcode.register_command.side_effect = None
+        dump = cal.dump_calibration(self.command(ROUND_PROBE_COUNT='5'))
+        self.assertEqual(dump["config"]["x_count"], 5)
+
     def test_adaptive_round_count(self):
         cal = self.prepare_calibration()
         objects = Mock()
         cal.printer.lookup_object.side_effect = (
-            lambda key, default=None: objects if key == 'exclude_object'
-            else default)
+            {'gcode': cal.gcode, 'exclude_object': objects}.get)
         # The 60 mm span needs four points, rounded up to five.
         for box, count, name in [([(120, 130), (180, 170)], 5, None),
                                  ([(60, 60), (240, 240)], 11, None),
