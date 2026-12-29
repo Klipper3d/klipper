@@ -14,17 +14,17 @@ import jinja2
 # Wrapper for access to printer object get_status() methods
 class GetStatusWrapper:
     def __init__(self, printer, eventtime=None):
-        self.printer = printer
+        self._printer = printer
         self.eventtime = eventtime
         self.cache = {}
     def __getitem__(self, val):
         sval = str(val).strip()
         if sval in self.cache:
             return self.cache[sval]
-        po = self.printer.lookup_object(sval, None)
+        po = self._printer.lookup_object(sval, None)
         if po is None or not hasattr(po, 'get_status'):
             raise KeyError(val)
-        reactor = self.printer.get_reactor()
+        reactor = self._printer.get_reactor()
         if self.eventtime is None:
             self.eventtime = reactor.monotonic()
         with reactor.assert_no_pause():
@@ -38,7 +38,7 @@ class GetStatusWrapper:
             return False
         return True
     def __iter__(self):
-        for name, obj in self.printer.lookup_objects():
+        for name, obj in self._printer.lookup_objects():
             if self.__contains__(name):
                 yield name
 
