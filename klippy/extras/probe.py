@@ -387,8 +387,8 @@ class ProbePointsHelper:
         self.gcode = self.printer.lookup_object('gcode')
         # Read config settings
         if default_points is None or config.get('points', None) is not None:
-            self.probe_points = config.getlists('points', seps=(',', '\n'),
-                                                parser=float, count=2)
+            self.probe_points = config.getfloatlist('points', seps=(',', '\n'),
+                                                    count=2)
         def_move_z = config.getfloat('horizontal_move_z', 5.)
         self.default_horizontal_move_z = def_move_z
         self.speed = config.getfloat('speed', 50., above=0.)

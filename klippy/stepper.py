@@ -286,8 +286,8 @@ def PrinterStepper(config, units_in_radians=False):
 
 # Parse stepper gear_ratio config parameter
 def parse_gear_ratio(config, note_valid):
-    gear_ratio = config.getlists('gear_ratio', (), seps=(':', ','), count=2,
-                                 parser=float, note_valid=note_valid)
+    gear_ratio = config.getfloatlist('gear_ratio', (), seps=(':', ','),
+                                     count=2, note_valid=note_valid)
     result = 1.
     for g1, g2 in gear_ratio:
         result *= g1 / g2

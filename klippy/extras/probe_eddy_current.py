@@ -35,10 +35,8 @@ class EddyCalibration:
         # Current calibration data
         self.cal_freqs = []
         self.cal_zpos = []
-        cal = config.get('calibrate', None)
+        cal = config.getfloatlist('calibrate', None, seps=(':', ','), count=2)
         if cal is not None:
-            cal = [list(map(float, d.strip().split(':', 1)))
-                   for d in cal.split(',')]
             self._load_calibration(cal)
     def _load_calibration(self, cal):
         cal = sorted([(c[1], c[0]) for c in cal])

@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license
 import logging, socket, os, sys, errno, collections
-import gcode
+import gcode, util
 
 try:
     import msgspec
@@ -84,7 +84,11 @@ class WebRequest:
         return self.get(item, default, types=(int,))
 
     def get_float(self, item, default=Sentinel):
-        return float(self.get(item, default, types=(int, float)))
+        v = self.get(item, default, types=(int, float))
+        try:
+            return util.finite_float(v)
+        except ValueError as e:
+            raise WebRequestError(str(e))
 
     def get_dict(self, item, default=Sentinel):
         return self.get(item, default, types=(dict,))

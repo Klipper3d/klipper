@@ -5,6 +5,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, logging, ast, configparser
+import util
 
 class SaveVariables:
     def __init__(self, config):
@@ -37,7 +38,7 @@ class SaveVariables:
         self.allVariables = allvars
     cmd_SAVE_VARIABLE_help = "Save arbitrary variables to disk"
     def cmd_SAVE_VARIABLE(self, gcmd):
-        varname = gcmd.get('VARIABLE')
+        varname = gcmd.get('VARIABLE', parser=util.safe_str)
         if (varname.lower() != varname):
             raise gcmd.error("VARIABLE must not contain upper case")
         value = gcmd.get('VALUE')
