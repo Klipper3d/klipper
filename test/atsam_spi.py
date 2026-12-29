@@ -33,12 +33,18 @@ def main():
         divider = ctypes.CDLL(lib).divider
         divider.argtypes = (ctypes.c_uint32, ctypes.c_uint32)
         divider.restype = ctypes.c_uint32
-        for clock in (84000000, 120000000, 150000000):
-            for rate in (7636363, 0, 1, 0xffffffff):
-                check(divider, clock, rate)
+        # Include a synthetic odd clock. Its floor(clock / 2) request
+        # requires divisor 3, while exact halves use divisor 2.
+        count = 0
+        for clock in (84000000, 84000001, 120000000, 150000000):
+            rates = {0, 1, 0xffffffff}
             for d in range(2, 256):
                 for offset in (-1, 0, 1):
-                    check(divider, clock, clock // d + offset)
+                    rates.add(clock // d + offset)
+            for rate in sorted(rates):
+                check(divider, clock, rate)
+            count += len(rates)
+        print("Checked %d distinct clock and rate pairs" % count)
 
 
 if __name__ == '__main__':

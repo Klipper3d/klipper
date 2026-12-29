@@ -161,7 +161,7 @@ spihw_setup(uint32_t bus, uint8_t mode, uint32_t rate)
     uint32_t clockDiv, pclk = get_pclock_frequency(ID_USART0);
     if (rate <= pclk / 255) {
         clockDiv = 255;
-    } else if (rate >= pclk / 2) {
+    } else if (rate > pclk / 2) {
         clockDiv = 2;
     } else {
         // Round the divisor up so the SPI clock does not exceed rate.
