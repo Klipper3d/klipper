@@ -135,37 +135,30 @@ class BedMesh:
         self.toolhead = self.printer.lookup_object('toolhead')
         self.bmc.print_generated_points(logging.info, truncate=True)
     def set_mesh(self, mesh):
-        if mesh is not None and self.fade_end != self.FADE_DISABLE:
-            self.log_fade_complete = True
-            if self.base_fade_target is None:
-                self.fade_target = mesh.get_z_average()
-            else:
-                self.fade_target = self.base_fade_target
-                min_z, max_z = mesh.get_z_range()
-                if (not min_z <= self.fade_target <= max_z and
-                        self.fade_target != 0.):
-                    # fade target is non-zero, out of mesh range
-                    err_target = self.fade_target
-                    self.z_mesh = None
-                    self.fade_target = 0.
-                    raise self.gcode.error(
-                        "bed_mesh: ERROR, fade_target lies outside of mesh z "
-                        "range\nmin: %.4f, max: %.4f, fade_target: %.4f"
-                        % (min_z, max_z, err_target))
+        # Validate a replacement before changing the active transform.
+        fade = mesh is not None and self.fade_end != self.FADE_DISABLE
+        fade_target = 0.
+        if fade:
             min_z, max_z = mesh.get_z_range()
+            fade_target = self.base_fade_target
+            if fade_target is None:
+                fade_target = mesh.get_z_average()
+            elif fade_target != 0. and not min_z <= fade_target <= max_z:
+                raise self.gcode.error(
+                    "bed_mesh: ERROR, fade_target lies outside of mesh z "
+                    "range\nmin: %.4f, max: %.4f, fade_target: %.4f"
+                    % (min_z, max_z, fade_target))
             # The forward map must remain increasing through the fade.
             # Its slope is 1 - (mesh_z - fade_target) / fade_dist.
             if self.fade_dist <= max(abs(min_z), abs(max_z),
-                                     max_z - self.fade_target):
-                self.z_mesh = None
-                self.fade_target = 0.
+                                     max_z - fade_target):
                 raise self.gcode.error(
                     "bed_mesh: Mesh extends outside of the fade range. "
                     "Check fade_start, fade_end and fade_target. "
                     "Fade distance: %.2f mesh min: %.4f mesh max: %.4f"
                     % (self.fade_dist, min_z, max_z))
-        else:
-            self.fade_target = 0.
+        self.log_fade_complete = fade
+        self.fade_target = fade_target
         self.tool_offset = 0.
         self.z_mesh = mesh
         self.splitter.initialize(mesh, self.fade_target)
@@ -221,8 +214,10 @@ class BedMesh:
                     % (z, self.fade_target))
             self.toolhead.move([x, y, z + self.fade_target] + newpos[3:], speed)
         else:
+            fade_z = (self.fade_start - self.tool_offset,
+                      self.fade_end - self.tool_offset)
             self.splitter.build_move(self.last_position, newpos,
-                                     self.get_z_factor)
+                                     self.get_z_factor, fade_z)
             while not self.splitter.traverse_complete:
                 split_move = self.splitter.split()
                 if split_move:
@@ -1276,6 +1271,7 @@ class RapidScanHelper:
 
 
 class MoveSplitter:
+    EPSILON = 1.e-10
     def __init__(self, config, gcode):
         self.split_delta_z = config.getfloat(
             'split_delta_z', .025, minval=0.01)
@@ -1287,17 +1283,30 @@ class MoveSplitter:
     def initialize(self, mesh, fade_offset):
         self.z_mesh = mesh
         self.fade_offset = fade_offset
-    def build_move(self, prev_pos, next_pos, get_z_factor):
+    def build_move(self, prev_pos, next_pos, get_z_factor, fade_z):
         self.prev_pos = tuple(prev_pos)
         self.next_pos = tuple(next_pos)
         self.current_pos = list(prev_pos)
         self.get_z_factor = get_z_factor
         self.z_offset = self._calc_z_offset(prev_pos)
         self.traverse_complete = False
-        self.distance_checked = 0.
         axes_d = [np - pp for np, pp in zip(self.next_pos, self.prev_pos)]
         self.total_move_length = math.sqrt(sum([d*d for d in axes_d[:3]]))
-        self.axis_move = [not isclose(d, 0., abs_tol=1e-10) for d in axes_d]
+        self.axis_move = [abs(d) > self.EPSILON for d in axes_d]
+        self.next_check = self.total_move_length
+        if self.axis_move[0] or self.axis_move[1]:
+            self.next_check = self.move_check_distance
+        # The fade changes slope even on moves shorter than the regular
+        # sampling interval and on Z moves with extrusion.
+        self.fade_splits = []
+        if self.axis_move[2] and fade_z[0] != fade_z[1]:
+            for z in fade_z:
+                t = (z - prev_pos[2]) / axes_d[2]
+                distance = t * self.total_move_length
+                if (self.EPSILON < distance <
+                        self.total_move_length - self.EPSILON):
+                    self.fade_splits.append(distance)
+            self.fade_splits.sort(reverse=True)
     def _calc_z_offset(self, pos):
         z = self.z_mesh.calc_z(pos[0], pos[1])
         offset = self.fade_offset
@@ -1314,18 +1323,25 @@ class MoveSplitter:
                     t, self.prev_pos[i], self.next_pos[i])
     def split(self):
         if not self.traverse_complete:
-            if self.axis_move[0] or self.axis_move[1]:
-                # X and/or Y axis move, traverse if necessary
-                while self.distance_checked + self.move_check_distance \
-                        < self.total_move_length:
-                    self.distance_checked += self.move_check_distance
-                    self._set_next_move(self.distance_checked)
-                    next_z = self._calc_z_offset(self.current_pos)
-                    if abs(next_z - self.z_offset) >= self.split_delta_z:
-                        self.z_offset = next_z
-                        newpos = list(self.current_pos)
-                        newpos[2] += self.z_offset
-                        return newpos
+            # A boundary also consumes any coincident regular sample.
+            eps = self.EPSILON
+            while self.fade_splits or self.next_check < self.total_move_length:
+                boundary = (self.fade_splits and
+                            self.fade_splits[-1] <= self.next_check + eps)
+                if boundary:
+                    distance = self.fade_splits.pop()
+                else:
+                    distance = self.next_check
+                if abs(distance - self.next_check) <= eps:
+                    self.next_check += self.move_check_distance
+                self._set_next_move(distance)
+                next_z = self._calc_z_offset(self.current_pos)
+                if (boundary or
+                        abs(next_z - self.z_offset) >= self.split_delta_z):
+                    self.z_offset = next_z
+                    newpos = list(self.current_pos)
+                    newpos[2] += self.z_offset
+                    return newpos
             # end of move reached
             self.current_pos[:] = self.next_pos
             self.z_offset = self._calc_z_offset(self.current_pos)

@@ -23,7 +23,7 @@ class TestFade(unittest.TestCase):
         config.getfloat.side_effect = lambda key, default, **kw: default
         bed = self.bed = bed_mesh.BedMesh.__new__(bed_mesh.BedMesh)
         bed.printer = Mock()
-        bed.update_status = Mock()
+        bed.pmgr = Mock()
         bed.gcode = Mock(error=RuntimeError)
         bed.toolhead = Mock()
         bed.splitter = bed_mesh.MoveSplitter(config, bed.gcode)
@@ -31,6 +31,9 @@ class TestFade(unittest.TestCase):
         bed.fade_start, bed.fade_end, bed.fade_dist = 1., 3., 2.
         bed.base_fade_target = .5
         mesh = Mock()
+        mesh.get_mesh_params.return_value = dict(min_x=0., min_y=0.,
+                                                 max_x=100., max_y=100.)
+        mesh.get_profile_name.return_value = 'active'
         mesh.calc_z.return_value = 0.
         mesh.get_z_range.return_value = (-.25, .75)
         bed.set_mesh(mesh)
@@ -56,12 +59,80 @@ class TestFade(unittest.TestCase):
             self.assertAlmostEqual(e, 2. * logical)
         self.assertEqual(moves[-1][0][0], [40., 0., 4.5, 8.])
 
+    def test_short_fade_crossing(self):
+        bed = self.bed
+        # The move is shorter than the 5 mm sampling interval.
+        bed.move([1., 0., 4., 8.], 10.)
+        moves = [args[0] for args, _ in bed.toolhead.move.call_args_list]
+        self.assertEqual(moves, [[.25, 0., 1., 2.], [.75, 0., 3.5, 6.],
+                                 [1., 0., 4.5, 8.]])
+
+    def test_descending_fade_with_offset(self):
+        bed = self.bed
+        bed.tool_offset = .25
+        bed.last_position[:] = [0., 0., 4., 8.]
+        bed.move([0., 0., 0., 0.], 10.)
+        moves = [args[0] for args, _ in bed.toolhead.move.call_args_list]
+        self.assertEqual(moves, [[0., 0., 3.25, 5.5], [0., 0., .75, 1.5],
+                                 [0., 0., 0., 0.]])
+
+    def test_fade_at_regular_sample(self):
+        # First boundary is at the 5 mm check, up to rounding.
+        bed = self.bed
+        bed.move([19.59591794227563, 0., 4., 4.], 10.)
+        moves = [args[0] for args, _ in bed.toolhead.move.call_args_list]
+        self.assertEqual(len(moves), 4)
+        for move, height in zip(moves, [1., 2.25, 3.5, 4.5]):
+            self.assertAlmostEqual(move[2], height)
+
+    def test_fade_at_endpoint(self):
+        bed = self.bed
+        bed.tool_offset = .7
+        bed.last_position[:] = [4., 1., .3, 5.]
+        bed.move([4.1, 1., 1., 5.1], 10.)
+        self.assertEqual(bed.toolhead.move.call_count, 1)
+
     def test_noninvertible_fade(self):
         self.bed.base_fade_target = -.5
         mesh = Mock()
         mesh.get_z_range.return_value = (-.5, 1.5)
         with self.assertRaisesRegex(RuntimeError, 'fade'):
             self.bed.set_mesh(mesh)
+
+    def check_rejected_mesh(self, z_range, message):
+        bed = self.bed
+        active = bed.get_mesh()
+        bed.base_fade_target = -.5
+        active.get_z_range.return_value = (-.5, .5)
+        active.calc_z.return_value = .25
+        bed.set_mesh(active)
+        bed.tool_offset = .25
+        bed.log_fade_complete = False
+        bed.last_position[:] = [0., 0., 4., 0.]
+        reset = bed.printer.lookup_object('gcode_move').reset_last_position
+        reset.reset_mock()
+        replacement = Mock()
+        replacement.get_z_range.return_value = z_range
+        with self.assertRaisesRegex(RuntimeError, message):
+            bed.set_mesh(replacement)
+        self.assertIs(bed.get_mesh(), active)
+        self.assertIs(bed.splitter.z_mesh, active)
+        self.assertEqual(bed.fade_target, -.5)
+        self.assertEqual(bed.splitter.fade_offset, -.5)
+        self.assertEqual(bed.tool_offset, .25)
+        self.assertFalse(bed.log_fade_complete)
+        self.assertEqual(bed.get_status()['profile_name'], 'active')
+        self.assertEqual(bed.last_position, [0., 0., 4., 0.])
+        reset.assert_not_called()
+        # The next move still uses the original correction.
+        bed.move([0., 0., .5, 0.], 10.)
+        self.assertAlmostEqual(bed.toolhead.move.call_args[0][0][2], .75)
+
+    def test_reject_replacement_outside_fade_target(self):
+        self.check_rejected_mesh((0., .75), 'fade_target lies outside')
+
+    def test_reject_replacement_with_zero_slope(self):
+        self.check_rejected_mesh((-.5, 1.5), 'fade range')
 
 
 class TestMeshPoints(unittest.TestCase):
