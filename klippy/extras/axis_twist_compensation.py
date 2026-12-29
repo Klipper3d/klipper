@@ -29,8 +29,8 @@ class AxisTwistCompensation:
                                                 default=None)
         self.calibrate_end_x = config.getfloat('calibrate_end_x', default=None)
         self.calibrate_y = config.getfloat('calibrate_y', default=None)
-        self.z_compensations = config.getlists('z_compensations',
-                                               default=[], parser=float)
+        self.z_compensations = config.getfloatlist('z_compensations',
+                                                   default=[])
         self.compensation_start_x = config.getfloat('compensation_start_x',
                                                     default=None)
         self.compensation_end_x = config.getfloat('compensation_end_x',
@@ -44,8 +44,8 @@ class AxisTwistCompensation:
                                                     default=None)
         self.compensation_end_y = config.getfloat('compensation_end_y',
                                                   default=None)
-        self.zy_compensations = config.getlists('zy_compensations',
-                                                default=[], parser=float)
+        self.zy_compensations = config.getfloatlist('zy_compensations',
+                                                    default=[])
 
         # setup calibrater
         self.calibrater = Calibrater(self, config)

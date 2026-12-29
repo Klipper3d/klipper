@@ -111,13 +111,13 @@ class ConfigWrapper:
                 note_valid=True):
         return self.getlists(option, default, seps=(sep,), count=count,
                              parser=str, note_valid=note_valid)
-    def getintlist(self, option, default=sentinel, sep=',', count=None,
+    def getintlist(self, option, default=sentinel, seps=(',',), count=None,
                    note_valid=True):
-        return self.getlists(option, default, seps=(sep,), count=count,
+        return self.getlists(option, default, seps=seps, count=count,
                              parser=int, note_valid=note_valid)
-    def getfloatlist(self, option, default=sentinel, sep=',', count=None,
+    def getfloatlist(self, option, default=sentinel, seps=(',',), count=None,
                      note_valid=True):
-        return self.getlists(option, default, seps=(sep,), count=count,
+        return self.getlists(option, default, seps=seps, count=count,
                              parser=util.finite_float, note_valid=note_valid)
     def getsection(self, section):
         return ConfigWrapper(self.printer, self.fileconfig,

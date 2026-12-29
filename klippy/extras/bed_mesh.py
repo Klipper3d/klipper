@@ -1647,7 +1647,7 @@ class ProfileManager:
                 self.incompatible_profiles.append(name)
                 continue
             self.profiles[name] = {}
-            zvals = profile.getlists('points', seps=(',', '\n'), parser=float)
+            zvals = profile.getfloatlist('points', seps=(',', '\n'))
             self.profiles[name]['points'] = zvals
             self.profiles[name]['mesh_params'] = params = \
                 collections.OrderedDict()

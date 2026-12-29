@@ -479,9 +479,7 @@ class EddyDriftCompensation:
         self.calibration_samples = None
         self.max_valid_temp = config.getfloat("max_validation_temp", 60.)
         self.dc_min_temp = config.getfloat("drift_calibration_min_temp", 0.)
-        dc = config.getlists(
-            "drift_calibration", None, seps=(',', '\n'), parser=float
-        )
+        dc = config.getfloatlist("drift_calibration", None, seps=(',', '\n'))
         self.min_freq = 999999999999.
         if dc is not None:
             for coefs in dc:

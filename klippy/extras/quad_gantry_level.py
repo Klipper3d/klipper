@@ -35,8 +35,8 @@ class QuadGantryLevel:
                 "Need exactly 4 probe points for quad_gantry_level")
         self.z_status = z_tilt.ZAdjustStatus(self.printer)
         self.z_helper = z_tilt.ZAdjustHelper(config, 4)
-        self.gantry_corners = config.getlists('gantry_corners', parser=float,
-                                              seps=(',', '\n'), count=2)
+        self.gantry_corners = config.getfloatlist('gantry_corners',
+                                                  seps=(',', '\n'), count=2)
         if len(self.gantry_corners) < 2:
             raise config.error(
                 "quad_gantry_level requires at least two gantry_corners")

@@ -69,7 +69,7 @@ class EndstopPhase:
         self.endstop_phase = None
         trigger_phase = config.get('trigger_phase', None)
         if trigger_phase is not None:
-            p, ps = config.getintlist('trigger_phase', sep='/', count=2)
+            p, ps = config.getintlist('trigger_phase', seps=('/',), count=2)
             if p >= ps:
                 raise config.error("Invalid trigger_phase '%s'"
                                    % (trigger_phase,))

@@ -282,8 +282,8 @@ class ResonanceTester:
                     sorted(accel_chip_names, key=get_chip_name),
                     key=get_chip_name)]
         self.max_smoothing = config.getfloat('max_smoothing', None, minval=0.05)
-        self.probe_points = config.getlists('probe_points', seps=(',', '\n'),
-                                            parser=float, count=3)
+        self.probe_points = config.getfloatlist('probe_points',
+                                                seps=(',', '\n'), count=3)
 
         self.gcode = self.printer.lookup_object('gcode')
         self.gcode.register_command("MEASURE_AXES_NOISE",
