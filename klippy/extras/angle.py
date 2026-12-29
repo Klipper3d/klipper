@@ -35,11 +35,9 @@ class AngleCalibration:
         self.angle_phase_offset = 0.
         self.calibration_reversed = False
         self.calibration = []
-        cal = config.get('calibrate', None)
+        cal = config.getfloatlist('calibrate', None)
         if cal is not None:
-            data = [d.strip() for d in cal.split(',')]
-            angles = [float(d) for d in data if d]
-            self.load_calibration(angles)
+            self.load_calibration(cal)
         # Register commands
         self.printer.register_event_handler("stepper:sync_mcu_position",
                                             self.handle_sync_mcu_pos)
