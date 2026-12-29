@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'klippy'))
+import gcode
 # Point generation and mesh fitting do not require the probe driver.
 with patch.dict(sys.modules, {'extras.probe': Mock()}):
     from extras import bed_mesh
@@ -206,6 +207,77 @@ class TestMeshPoints(unittest.TestCase):
         self.assertEqual(self.cal.mesh_min[0], 96.)
         self.assertEqual(self.cal.mesh_max[0], 99.)
         self.assertEqual(len(self.generate()), 9)
+
+    def prepare_calibration(self):
+        cal = self.cal
+        cal.orig_config.update(cal.mesh_config, algo='lagrange')
+        cal.adaptive_margin = 0.
+        cal.printer = Mock()
+        cal.printer.lookup_object.return_value = None
+        cal.probe_mgr.start_probe = Mock()
+        return cal
+
+    def command(self, **params):
+        return gcode.GCodeCommand(self.cal.gcode, "BED_MESH_CALIBRATE",
+                                  "BED_MESH_CALIBRATE", params, False)
+
+    def test_invalid_round_count(self):
+        cal = self.prepare_calibration()
+        mgr = cal.probe_mgr
+        # Leave a different grid active to detect premature resets.
+        cal._profile_name = 'old'
+        cal.origin = (25., 30.)
+        cal.mesh_config.update(x_count=5, y_count=5)
+        points = self.generate()
+        mgr.probe_helper.reset_mock()
+        for action in (cal.cmd_BED_MESH_CALIBRATE, cal.dump_calibration):
+            for count, error in [('4', 'ROUND_PROBE_COUNT must be odd'),
+                                 ('2', 'minimum'), ('bad', 'parse')]:
+                with self.subTest(action=action.__name__, count=count):
+                    cmd = self.command(ROUND_PROBE_COUNT=count, PROFILE='new',
+                                       ADAPTIVE='1')
+                    with self.assertRaisesRegex(gcode.CommandError, error):
+                        action(cmd)
+                    self.assertEqual(cal._profile_name, 'old')
+                    self.assertEqual(cal.origin, (25., 30.))
+                    self.assertEqual(cal.mesh_config['x_count'], 5)
+                    self.assertEqual(cal.mesh_config['y_count'], 5)
+                    self.assertIs(mgr.get_base_points(), points)
+                    cal.printer.lookup_object.assert_not_called()
+                    cal.bedmesh.set_mesh.assert_not_called()
+                    mgr.probe_helper.update_probe_points.assert_not_called()
+                    mgr.start_probe.assert_not_called()
+
+    def test_adaptive_round_count(self):
+        cal = self.prepare_calibration()
+        objects = Mock()
+        cal.printer.lookup_object.side_effect = (
+            lambda key, default=None: objects if key == 'exclude_object'
+            else default)
+        # The 60 mm span needs four points, rounded up to five.
+        for box, count, name in [([(120, 130), (180, 170)], 5, None),
+                                 ([(60, 60), (240, 240)], 11, None),
+                                 ([], 11, 'new')]:
+            items = [dict(polygon=box)] if box else []
+            objects.get_status.return_value = dict(objects=items)
+            cmd = self.command(ROUND_PROBE_COUNT='11', PROFILE='new',
+                               ADAPTIVE='1')
+            cal.cmd_BED_MESH_CALIBRATE(cmd)
+            self.assertEqual(cal.mesh_config['x_count'], count)
+            self.assertEqual(cal.mesh_config['y_count'], count)
+            self.assertEqual(cal._profile_name, name)
+        self.assertEqual(cal.probe_mgr.start_probe.call_count, 3)
+
+    def test_round_and_rectangular_counts(self):
+        cal = self.prepare_calibration()
+        cal.cmd_BED_MESH_CALIBRATE(self.command(ROUND_PROBE_COUNT='3'))
+        self.assertEqual(len(cal.probe_mgr.get_base_points()), 5)
+        self.assertEqual(cal._profile_name, 'default')
+        cal.bedmesh.set_mesh.assert_called_once_with(None)
+        cal.orig_config.update(radius=None, origin=None)
+        cal.cmd_BED_MESH_CALIBRATE(self.command(PROBE_COUNT='4,6'))
+        self.assertEqual(len(cal.probe_mgr.get_base_points()), 24)
+        self.assertEqual(cal.probe_mgr.start_probe.call_count, 2)
 
 
 if __name__ == '__main__':

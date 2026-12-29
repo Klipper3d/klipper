@@ -494,7 +494,8 @@ following parameters are available:
 - Round beds (delta):
   - `MESH_RADIUS`
   - `MESH_ORIGIN`
-  - `ROUND_PROBE_COUNT`
+  - `ROUND_PROBE_COUNT` must be an odd integer of at least 3, even when
+    adaptive meshing is enabled.
 - All beds:
   - `MESH_PPS`
   - `ALGORITHM`

@@ -562,9 +562,18 @@ class BedMeshCalibrate:
             self.mesh_max = adjusted_mesh_max
             self.mesh_config["x_count"] = new_x_probe_count
             self.mesh_config["y_count"] = new_y_probe_count
-        self._profile_name = None
         return True
     def update_config(self, gcmd):
+        # Check the requested grid before resetting the calibration or
+        # letting adaptive probing change the number of points.
+        params = gcmd.get_command_parameters()
+        round_count = None
+        if (self.orig_config['radius'] is not None
+                and "ROUND_PROBE_COUNT" in params):
+            round_count = gcmd.get_int('ROUND_PROBE_COUNT', minval=3)
+            if not round_count & 1:
+                raise gcmd.error(
+                    "bed_mesh: ROUND_PROBE_COUNT must be odd for round beds")
         # reset default configuration
         self.radius = self.orig_config['radius']
         self.origin = self.orig_config['origin']
@@ -573,7 +582,6 @@ class BedMeshCalibrate:
         for key in list(self.mesh_config.keys()):
             self.mesh_config[key] = self.orig_config[key]
 
-        params = gcmd.get_command_parameters()
         need_cfg_update = False
         if self.radius is not None:
             if "MESH_RADIUS" in params:
@@ -585,10 +593,9 @@ class BedMeshCalibrate:
             if "MESH_ORIGIN" in params:
                 self.origin = parse_gcmd_coord(gcmd, 'MESH_ORIGIN')
                 need_cfg_update = True
-            if "ROUND_PROBE_COUNT" in params:
-                cnt = gcmd.get_int('ROUND_PROBE_COUNT', minval=3)
-                self.mesh_config['x_count'] = cnt
-                self.mesh_config['y_count'] = cnt
+            if round_count is not None:
+                self.mesh_config['x_count'] = round_count
+                self.mesh_config['y_count'] = round_count
                 need_cfg_update = True
         else:
             if "MESH_MIN" in params:
@@ -613,7 +620,8 @@ class BedMeshCalibrate:
             self.mesh_config['algo'] = gcmd.get('ALGORITHM').strip().lower()
             need_cfg_update = True
 
-        need_cfg_update |= self.set_adaptive_mesh(gcmd)
+        adaptive = self.set_adaptive_mesh(gcmd)
+        need_cfg_update |= adaptive
         probe_method = gcmd.get("METHOD", "automatic")
 
         self._verify_algorithm(gcmd.error)
@@ -630,6 +638,7 @@ class BedMeshCalibrate:
                 self.mesh_config, self.mesh_min, self.mesh_max,
                 self.radius, self.origin, probe_method
             )
+        return adaptive
     def dump_calibration(self, gcmd=None):
         if gcmd is not None and gcmd.get_command_parameters():
             self.update_config(gcmd)
@@ -646,14 +655,15 @@ class BedMeshCalibrate:
         }
     cmd_BED_MESH_CALIBRATE_help = "Perform Mesh Bed Leveling"
     def cmd_BED_MESH_CALIBRATE(self, gcmd):
-        self._profile_name = gcmd.get('PROFILE', "default")
-        if not self._profile_name.strip():
+        profile = gcmd.get('PROFILE', "default")
+        if not profile.strip():
             raise gcmd.error("Value for parameter 'PROFILE' must be specified")
-        self.bedmesh.set_mesh(None)
         try:
-            self.update_config(gcmd)
+            adaptive = self.update_config(gcmd)
         except BedMeshError as e:
             raise gcmd.error(str(e))
+        self._profile_name = None if adaptive else profile
+        self.bedmesh.set_mesh(None)
         self.probe_mgr.start_probe(gcmd)
     def probe_finalize(self, positions):
         z_offset = 0.
