@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import traceback, logging, ast, copy, json
-import jinja2
+import jinja2, jinja2.sandbox
 
 
 ######################################################################
@@ -14,17 +14,17 @@ import jinja2
 # Wrapper for access to printer object get_status() methods
 class GetStatusWrapper:
     def __init__(self, printer, eventtime=None):
-        self.printer = printer
+        self._printer = printer
         self.eventtime = eventtime
         self.cache = {}
     def __getitem__(self, val):
         sval = str(val).strip()
         if sval in self.cache:
             return self.cache[sval]
-        po = self.printer.lookup_object(sval, None)
+        po = self._printer.lookup_object(sval, None)
         if po is None or not hasattr(po, 'get_status'):
             raise KeyError(val)
-        reactor = self.printer.get_reactor()
+        reactor = self._printer.get_reactor()
         if self.eventtime is None:
             self.eventtime = reactor.monotonic()
         with reactor.assert_no_pause():
@@ -38,7 +38,7 @@ class GetStatusWrapper:
             return False
         return True
     def __iter__(self):
-        for name, obj in self.printer.lookup_objects():
+        for name, obj in self._printer.lookup_objects():
             if self.__contains__(name):
                 yield name
 
@@ -80,7 +80,7 @@ class TemplateWrapper:
 class PrinterGCodeMacro:
     def __init__(self, config):
         self.printer = config.get_printer()
-        self.env = jinja2.Environment('{%', '%}', '{', '}')
+        self.env = jinja2.sandbox.SandboxedEnvironment('{%', '%}', '{', '}')
     def load_template(self, config, option, default=None):
         name = "%s:%s" % (config.get_name(), option)
         if default is None:
