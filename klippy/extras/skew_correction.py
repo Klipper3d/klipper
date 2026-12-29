@@ -9,16 +9,27 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
-import math
+import math, sys
 
 def calc_skew_factor(ac, bd, ad):
     if not all(0. < v < float("inf") for v in (ac, bd, ad)):
         raise ValueError("Invalid skew measurements")
-    side = math.sqrt(2*ac*ac + 2*bd*bd - 4*ad*ad) / 2.
-    cosine = (ac*ac - side*side - ad*ad) / (2*side*ad)
-    if not -1. < cosine < 1.:
+    # Scale by a power of two before taking products. The largest
+    # measurement is then in [0.5, 1), regardless of the units.
+    exponent = math.frexp(max(ac, bd, ad))[1]
+    ac, bd, ad = [math.ldexp(v, -exponent) for v in (ac, bd, ad)]
+    # The two diagonals and twice the side must form a triangle.
+    # Allow for roundoff in the three input lengths at either limit.
+    width = 2. * ad
+    upper = math.fsum((ac, bd, -width))
+    lower = math.fsum((width, -max(ac, bd), min(ac, bd)))
+    if min(upper, lower) <= 4. * sys.float_info.epsilon:
         raise ValueError("Invalid skew measurements")
-    return math.tan(math.pi/2 - math.acos(cosine))
+    # cot(theta) = (AC^2 - BD^2) / (4 * triangle area). Factor
+    # the numerator and use Heron's formula to retain small skews.
+    total, diff = ac + bd, ac - bd
+    area4 = math.sqrt(upper * lower * (total + width) * (width + abs(diff)))
+    return diff * total / area4
 
 class PrinterSkew:
     def __init__(self, config):
@@ -163,6 +174,8 @@ class PrinterSkew:
                 configfile = self.printer.lookup_object('configfile')
                 configfile.remove_section('skew_correction ' + name)
                 del self.skew_profiles[name]
+                if self.current_profile_name == name:
+                    self.current_profile_name = ""
                 gcmd.respond_info(
                     "Profile [%s] removed from storage for this session.\n"
                     "The SAVE_CONFIG command will update the printer\n"
