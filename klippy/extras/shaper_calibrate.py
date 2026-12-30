@@ -477,6 +477,9 @@ class ShaperCalibrate:
                     for shaper in shapers:
                         csvfile.write(",%s(%.1f)" % (shaper.name, shaper.freq))
                 csvfile.write("\n")
+                shaper_vals_to_write = [
+                        np.interp(freq_bins, shaper.freq_bins, shaper.vals)
+                        for shaper in shapers or []]
                 num_freqs = freq_bins.shape[0]
                 for i in range(num_freqs):
                     if freq_bins[i] >= max_freq:
@@ -486,8 +489,8 @@ class ShaperCalibrate:
                         csvfile.write(",%.3e" % psd[i])
                     if shapers:
                         csvfile.write(',')
-                        for shaper in shapers:
-                            csvfile.write(",%.3f" % (shaper.vals[i],))
+                        for vals in shaper_vals_to_write:
+                            csvfile.write(",%.3f" % (vals[i],))
                     csvfile.write("\n")
         except IOError as e:
             raise self.error("Error writing to file '%s': %s", output, str(e))
