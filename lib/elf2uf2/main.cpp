@@ -23,6 +23,7 @@ typedef unsigned int uint;
 
 static char error_msg[512];
 static bool verbose;
+static uint32_t family_id = RP2040_FAMILY_ID;
 
 static int fail(int code, const char *format, ...) {
     va_list args;
@@ -88,7 +89,7 @@ struct page_fragment {
 };
 
 static int usage() {
-    fprintf(stderr, "Usage: elf2uf2 (-v) <input ELF file> <output UF2 file>\n");
+    fprintf(stderr, "Usage: elf2uf2 (-v) <input ELF file> <output UF2 file> [rp2040|rp2350]\n");
     return ERROR_ARGS;
 }
 
@@ -297,7 +298,7 @@ int elf2uf2(FILE *in, FILE *out) {
     block.flags = UF2_FLAG_FAMILY_ID_PRESENT;
     block.payload_size = PAGE_SIZE;
     block.num_blocks = (uint32_t)pages.size();
-    block.file_size = RP2040_FAMILY_ID;
+    block.file_size = family_id;
     block.magic_end = UF2_MAGIC_END;
     for(auto& page_entry : pages) {
         block.target_addr = page_entry.first;
@@ -321,8 +322,14 @@ int main(int argc, char **argv) {
         verbose = true;
         arg++;
     }
-    if (argc < arg + 2) {
+    if (argc < arg + 2 || argc > arg + 3) {
         return usage();
+    }
+    if (argc == arg + 3) {
+        if (!strcmp(argv[arg + 2], "rp2350"))
+            family_id = RP2350_ARM_S_FAMILY_ID;
+        else if (strcmp(argv[arg + 2], "rp2040"))
+            return usage();
     }
     const char *in_filename = argv[arg++];
     FILE *in = fopen(in_filename, "rb");

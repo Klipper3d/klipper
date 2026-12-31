@@ -43,13 +43,13 @@ $(OUT)stage2.o: lib/pico-sdk/$(MCU)/boot_stage2/$(STAGE2_FILE) $(OUT)autoconf.h
 	$(Q)$(CC) $(CFLAGS) -c $(OUT)stage2.S -o $(OUT)stage2.o
 
 # Binary output file rules when using stage2
-$(OUT)lib/elf2uf2/elf2uf2: lib/elf2uf2/main.cpp
+$(OUT)lib/elf2uf2/elf2uf2: lib/elf2uf2/main.cpp lib/elf2uf2/elf.h lib/pico-sdk/boot/uf2.h
 	@echo "  Building $@"
 	$(Q)g++ -g -O -Ilib/pico-sdk $< -o $@
 
 $(OUT)klipper.uf2: $(OUT)klipper.elf $(OUT)lib/elf2uf2/elf2uf2
 	@echo "  Creating uf2 file $@"
-	$(Q)$(OUT)lib/elf2uf2/elf2uf2 $< $@
+	$(Q)$(OUT)lib/elf2uf2/elf2uf2 $< $@ $(MCU)
 
 rptarget-y := $(OUT)klipper.uf2
 stage2-$(CONFIG_RP2040_HAVE_STAGE2) := $(OUT)stage2.o
@@ -69,10 +69,10 @@ OBJS_klipper.elf += $(stage2-y)
 $(OUT)klipper.elf: $(stage2-y) $(OUT)src/rp2040/rpxxxx_link.ld
 
 # Flash rules
-lib/rp2040_flash/rp2040_flash:
-	@echo "  Building rp2040_flash"
-	$(Q)make -C lib/rp2040_flash rp2040_flash
+.PHONY: rp2040_flash_build
+rp2040_flash_build:
+	$(Q)$(MAKE) -C lib/rp2040_flash rp2040_flash
 
-flash: $(rptarget-y) lib/rp2040_flash/rp2040_flash
+flash: $(rptarget-y) rp2040_flash_build
 	@echo "  Flashing $< to $(FLASH_DEVICE)"
 	$(Q)$(PYTHON) ./scripts/flash_usb.py -t $(CONFIG_MCU) -d "$(FLASH_DEVICE)" $(if $(NOSUDO),--no-sudo) $(rptarget-y)
