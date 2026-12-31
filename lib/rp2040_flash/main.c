@@ -23,7 +23,7 @@ struct flash_data {
     bool erase_blocks[FLASH_NUM_ERASE_BLOCKS];
 };
 
-int load_flash_data(const char *filename, struct flash_data *target) {
+int load_flash_data(const char *filename, struct flash_data *target, model_t model) {
     int rc = 0;
     FILE *file = fopen(filename, "rb");
     if (!file) {
@@ -56,7 +56,8 @@ int load_flash_data(const char *filename, struct flash_data *target) {
         // Check block is valid for flashing
         // Always family ID.
         if (!(block.flags & UF2_FLAG_FAMILY_ID_PRESENT)) continue;
-        if (block.file_size != RP2040_FAMILY_ID) continue;
+        uint32_t family = model == rp2040 ? RP2040_FAMILY_ID : RP2350_ARM_S_FAMILY_ID;
+        if (block.file_size != family) continue;
         if (block.flags & UF2_FLAG_NOT_MAIN_FLASH) continue;
         if (block.payload_size != PAGE_SIZE) continue;
 
@@ -73,6 +74,10 @@ int load_flash_data(const char *filename, struct flash_data *target) {
         target->erase_blocks[offset / FLASH_SECTOR_ERASE_SIZE] = 1;
 
         target->num_blocks++;
+    }
+    if (!target->num_blocks) {
+        fprintf(stderr, "No usable UF2 pages for the connected chip\n");
+        rc = 1;
     }
 
 do_exit:
@@ -179,13 +184,6 @@ int main(int argc, char *argv[]) {
         print_usage(argv);
     }
 
-    if (load_flash_data(argv[1], image)) {
-        fprintf(stderr, "Could not load flash image, exiting\n");
-        rc = 1;
-        goto do_exit;
-    }
-    fprintf(stderr, "Loaded UF2 image with %zu pages\n", image->num_blocks);
-
     bool has_target = false;
     uint8_t target_bus = 0;
     uint8_t target_address = 0;
@@ -234,6 +232,13 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "No rp2040 in BOOTSEL mode was found\n");
         goto do_exit;
     }
+
+    if (load_flash_data(argv[1], image, model)) {
+        fprintf(stderr, "Could not load flash image, exiting\n");
+        rc = 1;
+        goto do_exit;
+    }
+    fprintf(stderr, "Loaded UF2 image with %zu pages\n", image->num_blocks);
 
     libusb_device *dev = libusb_get_device(handle);
     fprintf(stderr, "Found rp2040 device on USB bus %d address %d\n",
